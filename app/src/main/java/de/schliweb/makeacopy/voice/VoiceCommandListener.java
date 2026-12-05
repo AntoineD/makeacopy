@@ -59,6 +59,7 @@ public final class VoiceCommandListener {
   private boolean starting;
   private boolean stopRequested;
   private boolean released;
+  private int generation; // bumped by stop(); drops commands queued before it
   private long unmuteAt;
   private final Runnable unmute =
       () -> {
@@ -113,7 +114,12 @@ public final class VoiceCommandListener {
             @Override
             public void onResult(String hypothesis) {
               VoiceCommand c = VoiceCommand.parse(hypothesis);
-              if (c != null) main.post(() -> callback.onCommand(c));
+              if (c == null) return;
+              final int gen = generation;
+              main.post(
+                  () -> {
+                    if (gen == generation) callback.onCommand(c);
+                  });
             }
 
             @Override
@@ -158,6 +164,7 @@ public final class VoiceCommandListener {
   /** Stops the microphone; the model stays loaded for a later {@link #start()}. */
   public void stop() {
     stopRequested = true;
+    generation++;
     main.removeCallbacks(unmute);
     unmuteAt = 0;
     if (speechService != null) {

@@ -9,8 +9,8 @@
     <string name="batch_status_processing">Traitement : %1$d</string>
     <string name="batch_pages">Pages enregistrées : %1$d</string>
     <string name="batch_last_saved">Enregistré : %1$s</string>
-    <string name="batch_last_no_document">Échec : aucun document trouvé</string>
-    <string name="batch_last_no_framing">Aucun cadrage mémorisé — utilisez « Mémoriser le cadrage » dans les réglages</string>
+    <string name="batch_last_no_document">aucun document trouvé</string>
+    <string name="batch_last_no_framing">aucun cadrage mémorisé — utilisez « Mémoriser le cadrage » dans les réglages</string>
     <string name="batch_last_failed">Échec : %1$s</string>
     <string name="batch_last_undone">Dernier scan supprimé</string>
     <string name="batch_nothing_to_undo">Rien à annuler</string>
