@@ -99,7 +99,7 @@ public final class ScanLibraryIndexer {
               null);
       scansRepository.indexExportedScan(ctx, meta);
     } catch (Exception e) {
-      Log.d(TAG, "indexAsync: suppressed", e);
+      Log.d(TAG, "index: suppressed", e);
     }
     return generatedId;
   }

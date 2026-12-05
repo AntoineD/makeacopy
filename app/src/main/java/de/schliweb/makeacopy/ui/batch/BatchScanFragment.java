@@ -53,6 +53,7 @@ import de.schliweb.makeacopy.batch.BatchScanStateMachine;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
+import de.schliweb.makeacopy.utils.ui.UIUtils;
 import de.schliweb.makeacopy.voice.VoiceCommand;
 import de.schliweb.makeacopy.voice.VoiceCommandListener;
 import java.io.File;
@@ -89,8 +90,20 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private BatchFeedback feedback;
   private VoiceCommandListener voice;
   private ImageCapture imageCapture;
-  private boolean voiceListening;
-  private boolean voiceLoading;
+
+  private enum VoiceState {
+    STOPPED,
+    LOADING,
+    LISTENING
+  }
+
+  private VoiceState voiceState = VoiceState.STOPPED;
+
+  /**
+   * Status text shown when nothing else applies (need inbox, voice error); cleared on listening.
+   */
+  @Nullable private String statusOverride;
+
   private int savedPages;
   private String lastMessage = "";
 
@@ -99,15 +112,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private TextView pagesView;
   private TextView lastView;
   private Button scanButton;
-  @Nullable private AlertDialogHolder settingsDialog;
+  @Nullable private TextView inboxLabel;
 
+  private boolean permissionsRequested; // ask at most once per fragment instance
   private ActivityResultLauncher<String[]> permissionLauncher;
   private ActivityResultLauncher<Uri> inboxPicker;
-
-  /** Tiny holder so the inbox label of an open settings dialog can be refreshed. */
-  private static final class AlertDialogHolder {
-    TextView inboxLabel;
-  }
 
   @Override
   public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -167,13 +176,20 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     pipeline = new BatchScanPipeline(requireContext(), docQuadRunner, scansRepository, settings);
     executor = Executors.newSingleThreadExecutor();
     voice = new VoiceCommandListener(requireContext(), this);
-    feedback = new BatchFeedback(ms -> voice.pause(ms));
+    feedback = new BatchFeedback(voice::pause);
 
     scanButton.setOnClickListener(v -> handleCommand(VoiceCommand.SCAN));
     view.findViewById(R.id.batch_button_done).setOnClickListener(v -> exit());
     view.findViewById(R.id.batch_button_settings).setOnClickListener(v -> showSettings());
 
     requireActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    if (hasPermissions()) {
+      bindCamera();
+    } else if (!permissionsRequested) {
+      permissionsRequested = true;
+      permissionLauncher.launch(
+          new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO});
+    }
     updateUi();
   }
 
@@ -183,17 +199,15 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     if (hasPermissions()) {
       bindCamera();
       startVoiceIfReady();
-    } else {
-      permissionLauncher.launch(
-          new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO});
+    } else if (permissionsRequested) {
+      setStatus(getString(R.string.batch_need_permissions));
     }
   }
 
   @Override
   public void onPause() {
     voice.stop();
-    voiceListening = false;
-    voiceLoading = false;
+    voiceState = VoiceState.STOPPED;
     super.onPause();
   }
 
@@ -203,7 +217,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     main.removeCallbacksAndMessages(null);
     voice.shutdown();
     feedback.release();
-    executor.shutdown(); // already queued pages still finish
+    executor.execute(pipeline::close); // after the already queued pages
+    executor.shutdown();
     imageCapture = null;
     previewView = null;
     super.onDestroyView();
@@ -218,7 +233,9 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             == PackageManager.PERMISSION_GRANTED;
   }
 
+  /** Binds preview + capture to the view lifecycle once; no-op if already bound. */
   private void bindCamera() {
+    if (imageCapture != null) return;
     final ListenableFuture<ProcessCameraProvider> future =
         ProcessCameraProvider.getInstance(requireContext());
     future.addListener(
@@ -232,15 +249,15 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                     : Surface.ROTATION_0;
             Preview preview = new Preview.Builder().setTargetRotation(rotation).build();
             preview.setSurfaceProvider(previewView.getSurfaceProvider());
-            imageCapture =
+            ImageCapture capture =
                 new ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setTargetRotation(rotation)
                     .setJpegQuality(95)
                     .build();
-            provider.unbindAll();
             provider.bindToLifecycle(
-                getViewLifecycleOwner(), CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture);
+                getViewLifecycleOwner(), CameraSelector.DEFAULT_BACK_CAMERA, preview, capture);
+            imageCapture = capture;
           } catch (ExecutionException | InterruptedException | RuntimeException e) {
             Log.e(TAG, "Camera bind failed", e);
           }
@@ -251,27 +268,27 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   /** Takes one picture into the cache dir; the caller of {@code onFile} owns (deletes) the file. */
   private void capture(Consumer<File> onFile) {
     if (imageCapture == null) {
-      sm.onCaptureFinished();
-      feedback.error();
-      updateUi();
+      failCapture(null);
       return;
     }
     final File file;
     try {
       file = File.createTempFile("batch_", ".jpg", requireContext().getCacheDir());
     } catch (IOException e) {
-      sm.onCaptureFinished();
-      feedback.error();
-      updateUi();
+      failCapture(e.getMessage());
       return;
     }
-    voice.pause(1000); // shutter
+    voice.pause(BatchFeedback.SHUTTER_MUTE_MS);
     imageCapture.takePicture(
         new ImageCapture.OutputFileOptions.Builder(file).build(),
         ContextCompat.getMainExecutor(requireContext()),
         new ImageCapture.OnImageSavedCallback() {
           @Override
           public void onImageSaved(@NonNull ImageCapture.OutputFileResults r) {
+            if (!isUsable()) {
+              discard(file);
+              return;
+            }
             sm.onCaptureFinished();
             onFile.accept(file);
             updateUi();
@@ -280,40 +297,54 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           @Override
           public void onError(@NonNull ImageCaptureException e) {
             Log.e(TAG, "Capture failed", e);
-            //noinspection ResultOfMethodCallIgnored
-            file.delete();
-            sm.onCaptureFinished();
-            feedback.error();
-            setLast(getString(R.string.batch_last_failed, String.valueOf(e.getMessage())));
-            updateUi();
+            discard(file);
+            if (!isUsable()) return;
+            failCapture(e.getMessage());
           }
         });
+  }
+
+  /** False once the fragment is detached or the executor is gone (mode left mid-capture). */
+  private boolean isUsable() {
+    return isAdded() && executor != null && !executor.isShutdown();
+  }
+
+  private static void discard(File file) {
+    //noinspection ResultOfMethodCallIgnored
+    file.delete();
+  }
+
+  private void failCapture(@Nullable String msg) {
+    sm.onCaptureFinished();
+    feedback.error();
+    setLast(getString(R.string.batch_last_failed, String.valueOf(msg)));
+    updateUi();
   }
 
   // ---- voice ----
 
   private void startVoiceIfReady() {
-    if (!isAdded() || voiceListening || voiceLoading || !hasPermissions()) return;
+    if (!isAdded() || voiceState != VoiceState.STOPPED || !hasPermissions()) return;
     if (!BatchScanPipeline.isInboxReady(requireContext())) {
       setStatus(getString(R.string.batch_need_inbox));
       return;
     }
-    voiceLoading = true;
+    voiceState = VoiceState.LOADING;
+    statusOverride = null;
     updateUi();
     voice.start();
   }
 
   @Override
   public void onListening() {
-    voiceLoading = false;
-    voiceListening = true;
+    voiceState = VoiceState.LISTENING;
+    statusOverride = null;
     updateUi();
   }
 
   @Override
   public void onError(String message) {
-    voiceLoading = false;
-    voiceListening = false;
+    voiceState = VoiceState.STOPPED;
     if (isAdded()) {
       setStatus(getString(R.string.batch_voice_error, message));
       feedback.error();
@@ -326,37 +357,29 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   }
 
   private void handleCommand(VoiceCommand command) {
-    boolean needsInbox = command == VoiceCommand.SCAN || command == VoiceCommand.REFAIS;
-    if (needsInbox && !BatchScanPipeline.isInboxReady(requireContext())) {
+    if ((command == VoiceCommand.SCAN || command == VoiceCommand.REFAIS)
+        && !BatchScanPipeline.isInboxReady(requireContext())) {
       feedback.error();
       setStatus(getString(R.string.batch_need_inbox));
       return;
     }
     BatchScanStateMachine.Action action = sm.onCommand(command);
+    if (action != BatchScanStateMachine.Action.NONE) feedback.understood();
     switch (action) {
       case CAPTURE:
-        feedback.understood();
         capture(this::enqueueProcessing);
         break;
       case UNDO:
-        feedback.understood();
         enqueueUndo();
         break;
       case REDO:
-        feedback.understood();
         enqueueUndo();
         capture(this::enqueueProcessing);
         break;
-      case PAUSE:
-      case RESUME:
-        feedback.understood();
-        break;
       case EXIT:
-        feedback.understood();
         exit();
         break;
-      case NONE:
-      default:
+      default: // PAUSE, RESUME (state only) and NONE
         break;
     }
     updateUi();
@@ -376,35 +399,24 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         () -> {
           String msg;
           boolean ok = false;
-          boolean noDoc = false;
           try {
             BatchScanPipeline.Result r = pipeline.process(file);
             results.push(r);
-            msg = getStringSafe(R.string.batch_last_saved, displayName(r.exportUri()));
+            msg = appCtx.getString(R.string.batch_last_saved, displayName(r.exportUri()));
             ok = true;
           } catch (BatchScanPipeline.PipelineException e) {
-            noDoc = e.noDocument;
             msg =
-                noDoc
-                    ? getStringSafe(R.string.batch_last_no_document)
-                    : getStringSafe(R.string.batch_last_failed, String.valueOf(e.getMessage()));
+                switch (e.reason) {
+                  case NO_DOCUMENT -> appCtx.getString(R.string.batch_last_no_document);
+                  case NO_FRAMING -> appCtx.getString(R.string.batch_last_no_framing);
+                  default -> appCtx.getString(
+                      R.string.batch_last_failed, String.valueOf(e.getMessage()));
+                };
           } catch (Throwable t) {
             Log.w(TAG, "Processing failed", t);
-            msg = getStringSafe(R.string.batch_last_failed, String.valueOf(t.getMessage()));
+            msg = appCtx.getString(R.string.batch_last_failed, String.valueOf(t.getMessage()));
           }
-          final boolean okF = ok;
-          final String msgF = msg;
-          final int count = results.size();
-          main.post(
-              () -> {
-                sm.onProcessingFinished();
-                if (feedback == null || !isAdded()) return;
-                savedPages = count;
-                if (okF) feedback.saved();
-                else feedback.error();
-                setLast(msgF);
-                updateUi();
-              });
+          postResult(ok, msg);
         });
   }
 
@@ -414,10 +426,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           BatchScanPipeline.Result last = results.poll();
           final String msg;
           if (last == null) {
-            msg = getStringSafe(R.string.batch_nothing_to_undo);
+            msg = appCtx.getString(R.string.batch_nothing_to_undo);
           } else {
             pipeline.undo(last);
-            msg = getStringSafe(R.string.batch_last_undone);
+            msg = appCtx.getString(R.string.batch_last_undone);
           }
           final int count = results.size();
           main.post(
@@ -430,19 +442,31 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         });
   }
 
+  /** Posts the outcome of a processed page to the main thread (tone, counter, message). */
+  private void postResult(boolean ok, String msg) {
+    final int count = results.size();
+    main.post(
+        () -> {
+          sm.onProcessingFinished();
+          if (feedback == null || !isAdded()) return;
+          savedPages = count;
+          if (ok) feedback.saved();
+          else feedback.error();
+          setLast(msg);
+          updateUi();
+        });
+  }
+
   private String displayName(Uri uri) {
     DocumentFile f = DocumentFile.fromSingleUri(appCtx, uri);
     return f != null && f.getName() != null ? f.getName() : "";
   }
 
-  private String getStringSafe(int id, Object... args) {
-    return appCtx.getString(id, args);
-  }
-
   // ---- UI ----
 
   private void setStatus(String s) {
-    if (statusView != null) statusView.setText(s);
+    statusOverride = s;
+    updateUi();
   }
 
   private void setLast(String s) {
@@ -453,16 +477,16 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private void updateUi() {
     if (statusView == null || !isAdded()) return;
     String status;
-    if (voiceLoading) {
+    if (voiceState == VoiceState.LOADING) {
       status = getString(R.string.batch_status_loading);
     } else if (sm.getState() == BatchScanStateMachine.State.CAPTURING) {
       status = getString(R.string.batch_status_capturing);
     } else if (sm.getState() == BatchScanStateMachine.State.PAUSED) {
       status = getString(R.string.batch_status_paused);
-    } else if (voiceListening) {
+    } else if (voiceState == VoiceState.LISTENING) {
       status = getString(R.string.batch_status_listening);
     } else {
-      status = statusView.getText().toString();
+      status = statusOverride != null ? statusOverride : "";
     }
     if (sm.getPending() > 0) {
       status = status + "\n" + getString(R.string.batch_status_processing, sm.getPending());
@@ -482,7 +506,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     MaterialSwitch ocr = v.findViewById(R.id.batch_switch_ocr);
     Button memorize = v.findViewById(R.id.batch_btn_memorize);
     Button chooseInbox = v.findViewById(R.id.batch_btn_choose_inbox);
-    TextView inboxLabel = v.findViewById(R.id.batch_inbox_label);
+    inboxLabel = v.findViewById(R.id.batch_inbox_label);
 
     ((RadioButton) v.findViewById(R.id.batch_rb_crop_auto))
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.AUTO);
@@ -503,21 +527,18 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     memorize.setOnClickListener(x -> memorizeFraming());
     chooseInbox.setOnClickListener(x -> inboxPicker.launch(null));
 
-    AlertDialogHolder holder = new AlertDialogHolder();
-    holder.inboxLabel = inboxLabel;
-    settingsDialog = holder;
     refreshInboxLabel();
 
     new MaterialAlertDialogBuilder(requireContext())
         .setTitle(R.string.batch_settings)
         .setView(v)
         .setPositiveButton(android.R.string.ok, null)
-        .setOnDismissListener(d -> settingsDialog = null)
+        .setOnDismissListener(d -> inboxLabel = null)
         .show();
   }
 
   private void refreshInboxLabel() {
-    if (settingsDialog == null || settingsDialog.inboxLabel == null || !isAdded()) return;
+    if (inboxLabel == null || !isAdded()) return;
     String s = ExportPrefsHelper.getInboxUri(requireContext());
     String text;
     if (s == null) {
@@ -527,7 +548,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       String name = d != null && d.getName() != null ? d.getName() : s;
       text = getString(R.string.batch_inbox_current, name);
     }
-    settingsDialog.inboxLabel.setText(text);
+    inboxLabel.setText(text);
   }
 
   /** Captures a reference page, detects it and stores its corners for FIXED mode. */
@@ -546,11 +567,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                         if (!isAdded()) return;
                         if (ok) feedback.saved();
                         else feedback.error();
-                        Toast.makeText(
-                                requireContext(),
-                                ok ? R.string.batch_framing_saved : R.string.batch_framing_failed,
-                                Toast.LENGTH_SHORT)
-                            .show();
+                        UIUtils.showToast(
+                            requireContext(),
+                            ok ? R.string.batch_framing_saved : R.string.batch_framing_failed,
+                            Toast.LENGTH_SHORT);
                       });
                 }));
   }

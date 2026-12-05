@@ -48,10 +48,12 @@ public final class VoiceCommandListener {
   private Recognizer recognizer;
   private SpeechService speechService;
   private boolean starting;
+  private boolean stopRequested;
   private boolean released;
-  private long mutedUntil;
+  private long unmuteAt;
   private final Runnable unmute =
       () -> {
+        unmuteAt = 0;
         if (speechService != null) speechService.setPause(false);
       };
 
@@ -62,7 +64,9 @@ public final class VoiceCommandListener {
 
   /** Starts listening (loads the model on first use). No-op if already running. */
   public void start() {
-    if (released || starting || speechService != null) return;
+    if (released || speechService != null) return;
+    stopRequested = false;
+    if (starting) return; // model still unpacking; its callback honors stopRequested
     if (model != null) {
       startRecognition();
       return;
@@ -79,6 +83,7 @@ public final class VoiceCommandListener {
             return;
           }
           model = m;
+          if (stopRequested) return; // stopped meanwhile: keep model, do not open the mic
           startRecognition();
         },
         e -> {
@@ -98,7 +103,6 @@ public final class VoiceCommandListener {
 
             @Override
             public void onResult(String hypothesis) {
-              if (SystemClock.uptimeMillis() < mutedUntil) return;
               VoiceCommand c = VoiceCommand.parse(hypothesis);
               if (c != null) main.post(() -> callback.onCommand(c));
             }
@@ -109,7 +113,12 @@ public final class VoiceCommandListener {
             @Override
             public void onError(Exception exception) {
               Log.w(TAG, "Recognition error", exception);
-              callback.onError(String.valueOf(exception.getMessage()));
+              // Recognizer thread: tear down on main (stop() joins that thread), then report.
+              main.post(
+                  () -> {
+                    stop();
+                    callback.onError(String.valueOf(exception.getMessage()));
+                  });
             }
 
             @Override
@@ -130,16 +139,18 @@ public final class VoiceCommandListener {
   public void pause(long ms) {
     if (speechService == null) return;
     long until = SystemClock.uptimeMillis() + ms;
-    if (until > mutedUntil) mutedUntil = until;
     speechService.setPause(true);
+    if (until <= unmuteAt) return; // an already scheduled unmute is later
+    unmuteAt = until;
     main.removeCallbacks(unmute);
-    main.postDelayed(unmute, Math.max(0, mutedUntil - SystemClock.uptimeMillis()));
+    main.postDelayed(unmute, ms);
   }
 
   /** Stops the microphone; the model stays loaded for a later {@link #start()}. */
   public void stop() {
+    stopRequested = true;
     main.removeCallbacks(unmute);
-    mutedUntil = 0;
+    unmuteAt = 0;
     if (speechService != null) {
       try {
         speechService.cancel();

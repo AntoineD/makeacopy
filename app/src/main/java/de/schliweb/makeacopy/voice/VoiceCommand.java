@@ -10,9 +10,13 @@
 package de.schliweb.makeacopy.voice;
 
 import java.text.Normalizer;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** French voice commands of the batch scan mode. */
 public enum VoiceCommand {
@@ -21,11 +25,20 @@ public enum VoiceCommand {
   REFAIS("refais"),
   PAUSE("pause"),
   REPRENDS("reprends"),
-  TERMINE("termine");
+  TERMINE("terminé");
 
   /** Vosk grammar (JSON array) restricting recognition to the commands. */
   public static final String GRAMMAR_JSON =
-      "[\"scan\",\"annule\",\"refais\",\"pause\",\"reprends\",\"terminé\",\"[unk]\"]";
+      Arrays.stream(values())
+          .map(c -> "\"" + c.word + "\"")
+          .collect(Collectors.joining(",", "[", ",\"[unk]\"]"));
+
+  /** Accent-free spoken word to command. */
+  private static final Map<String, VoiceCommand> BY_WORD = new HashMap<>();
+
+  static {
+    for (VoiceCommand c : values()) BY_WORD.put(normalize(c.word), c);
+  }
 
   private static final Pattern TEXT_FIELD = Pattern.compile("\"text\"\\s*:\\s*\"([^\"]*)\"");
 
@@ -48,9 +61,8 @@ public enum VoiceCommand {
     if (text.isEmpty()) return null;
     VoiceCommand found = null;
     for (String token : text.split("\\s+")) {
-      for (VoiceCommand c : values()) {
-        if (c.word.equals(token)) found = c;
-      }
+      VoiceCommand c = BY_WORD.get(token);
+      if (c != null) found = c;
     }
     return found;
   }

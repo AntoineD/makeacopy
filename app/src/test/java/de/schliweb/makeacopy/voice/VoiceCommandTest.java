@@ -50,4 +50,13 @@ public class VoiceCommandTest {
     assertNull(VoiceCommand.parse(""));
     assertNull(VoiceCommand.parse(null));
   }
+
+  @Test
+  public void grammarContainsEveryCommandWordAndUnk() {
+    String g = VoiceCommand.GRAMMAR_JSON;
+    for (String w : new String[] {"scan", "annule", "refais", "pause", "reprends", "terminé"}) {
+      org.junit.Assert.assertTrue(w, g.contains("\"" + w + "\""));
+    }
+    org.junit.Assert.assertTrue(g.contains("\"[unk]\""));
+  }
 }
