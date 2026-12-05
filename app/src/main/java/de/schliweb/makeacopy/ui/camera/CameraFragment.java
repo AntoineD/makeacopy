@@ -76,6 +76,7 @@ import de.schliweb.makeacopy.utils.ui.DialogUtils;
 import de.schliweb.makeacopy.utils.ui.HapticsUtils;
 import de.schliweb.makeacopy.utils.ui.ScreenProtection;
 import de.schliweb.makeacopy.utils.ui.UIUtils;
+import de.schliweb.makeacopy.voice.VoiceCommandListener;
 import java.io.File;
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
@@ -599,6 +600,10 @@ public class CameraFragment extends Fragment implements SensorEventListener {
 
   /** Entry to the voice batch scan mode. */
   private void setupBatchScanButton() {
+    if (!VoiceCommandListener.isModelBundled(requireContext())) {
+      binding.buttonBatchScan.setVisibility(View.GONE);
+      return;
+    }
     binding.buttonBatchScan.setOnClickListener(
         v -> {
           try {
