@@ -38,3 +38,4 @@ __pycache__/
 # Signing keys (CI decodes them to app/keystore.jks and langpack-latin-best/keystore.jks)
 *.jks
 *.keystore
+/app/src/main/assets/vosk-model-fr/

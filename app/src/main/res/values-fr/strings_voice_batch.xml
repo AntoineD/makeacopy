@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="batch_scan_cd">Mode série vocal</string>
+    <string name="batch_title">Scan en série vocal</string>
+    <string name="batch_status_loading">Chargement du modèle vocal…</string>
+    <string name="batch_status_listening">À l\'écoute : dites \"scan\"</string>
+    <string name="batch_status_paused">En pause : dites \"reprends\"</string>
+    <string name="batch_status_capturing">Capture…</string>
+    <string name="batch_status_processing">Traitement : %1$d</string>
+    <string name="batch_pages">Pages enregistrées : %1$d</string>
+    <string name="batch_last_saved">Enregistré : %1$s</string>
+    <string name="batch_last_no_document">Échec : aucun document trouvé</string>
+    <string name="batch_last_failed">Échec : %1$s</string>
+    <string name="batch_last_undone">Dernier scan supprimé</string>
+    <string name="batch_nothing_to_undo">Rien à annuler</string>
+    <string name="batch_need_inbox">Choisissez d\'abord un dossier de destination (réglages)</string>
+    <string name="batch_need_permissions">Les autorisations caméra et micro sont nécessaires</string>
+    <string name="batch_voice_error">Erreur de reconnaissance vocale : %1$s</string>
+    <string name="batch_settings">Réglages du mode série</string>
+    <string name="batch_done">Terminé</string>
+    <string name="batch_crop_mode">Cadrage</string>
+    <string name="batch_crop_auto">Détection automatique</string>
+    <string name="batch_crop_fixed">Cadrage fixe</string>
+    <string name="batch_memorize">Mémoriser le cadrage</string>
+    <string name="batch_framing_saved">Cadrage mémorisé</string>
+    <string name="batch_framing_failed">Aucun document détecté, cadrage non mémorisé</string>
+    <string name="batch_ocr">OCR (couche texte)</string>
+    <string name="batch_format">Format</string>
+    <string name="batch_format_pdf">PDF</string>
+    <string name="batch_format_jpeg">JPEG</string>
+    <string name="batch_inbox_current">Dossier de destination : %1$s</string>
+    <string name="batch_inbox_none">Aucun dossier de destination choisi</string>
+    <string name="batch_choose_inbox">Choisir le dossier de destination</string>
+</resources>

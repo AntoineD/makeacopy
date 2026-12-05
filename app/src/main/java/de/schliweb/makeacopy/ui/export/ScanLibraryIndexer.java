@@ -39,7 +39,7 @@ import lombok.experimental.UtilityClass;
  * <p>This class cannot be instantiated.
  */
 @UtilityClass
-final class ScanLibraryIndexer {
+public final class ScanLibraryIndexer {
 
   private static final String TAG = "ScanLibraryIndexer";
 
@@ -62,31 +62,46 @@ final class ScanLibraryIndexer {
       Uri exportUri,
       String ocrText,
       String defaultBaseName) {
+    new Thread(
+            () ->
+                index(ctx, scansRepository, title, pageCount, exportUri, ocrText, defaultBaseName))
+        .start();
+  }
+
+  /**
+   * Synchronous variant of {@link #indexAsync}: indexes on the calling thread and returns the
+   * generated library id (the id to pass to {@code ScansRepository.deleteScan}).
+   */
+  public static String index(
+      Context ctx,
+      ScansRepository scansRepository,
+      String title,
+      int pageCount,
+      Uri exportUri,
+      String ocrText,
+      String defaultBaseName) {
     if (title == null) title = defaultBaseName;
     final String titleFinal = title;
     final int pages = Math.max(1, pageCount);
     final String generatedId = UUID.randomUUID().toString();
     final String exportJson = (exportUri != null) ? ("[\"" + exportUri + "\"]") : null;
-    new Thread(
-            () -> {
-              try {
-                persistOcrText(ctx, generatedId, ocrText);
-                String coverPath = generateCover(ctx, exportUri, generatedId);
-                ScanIndexMeta meta =
-                    new ScanIndexMeta(
-                        generatedId,
-                        titleFinal,
-                        System.currentTimeMillis(),
-                        pages,
-                        coverPath,
-                        exportJson,
-                        null);
-                scansRepository.indexExportedScan(ctx, meta);
-              } catch (Exception e) {
-                Log.d(TAG, "indexAsync: suppressed", e);
-              }
-            })
-        .start();
+    try {
+      persistOcrText(ctx, generatedId, ocrText);
+      String coverPath = generateCover(ctx, exportUri, generatedId);
+      ScanIndexMeta meta =
+          new ScanIndexMeta(
+              generatedId,
+              titleFinal,
+              System.currentTimeMillis(),
+              pages,
+              coverPath,
+              exportJson,
+              null);
+      scansRepository.indexExportedScan(ctx, meta);
+    } catch (Exception e) {
+      Log.d(TAG, "indexAsync: suppressed", e);
+    }
+    return generatedId;
   }
 
   private static void persistOcrText(Context ctx, String generatedId, String ocrText)

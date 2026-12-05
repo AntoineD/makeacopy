@@ -12,6 +12,12 @@
         tools:layout="@layout/fragment_camera" />
 
     <fragment
+        android:id="@+id/navigation_batch_scan"
+        android:name="de.schliweb.makeacopy.ui.batch.BatchScanFragment"
+        android:label="@string/batch_title"
+        tools:layout="@layout/fragment_batch_scan" />
+
+    <fragment
         android:id="@+id/navigation_crop"
         android:name="de.schliweb.makeacopy.ui.crop.CropFragment"
         android:label="@string/title_crop"

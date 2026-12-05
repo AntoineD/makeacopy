@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <!-- Haptic ticks on capture, crop, OCR and export, plus Accessibility Mode cues (no runtime prompt required) -->
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission
             android:name="android.permission.ACCESS_NETWORK_STATE"
             tools:node="remove"/>
@@ -22,7 +23,7 @@
             android:allowBackup="true"
             android:dataExtractionRules="@xml/data_extraction_rules"
             android:fullBackupContent="@xml/backup_rules"
-            android:label="@string/app_name"
+            android:label="${appLabel}"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher"
             android:supportsRtl="true"
