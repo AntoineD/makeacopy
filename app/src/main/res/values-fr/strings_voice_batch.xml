@@ -43,4 +43,9 @@
     <string name="batch_framing_load_failed">Impossible de charger la page capturée</string>
     <string name="batch_preview_fixed">Cadrage fixe</string>
     <string name="batch_preview_fallback">Cadrage précédent (aucune détection)</string>
+    <string name="batch_undo_after_failure">Dernier essai échoué, rien supprimé — redites « annule » pour supprimer la page précédente</string>
+    <string name="batch_reason_unknown">erreur inconnue</string>
+    <string name="batch_reason_camera_not_ready">caméra pas prête</string>
+    <string name="batch_framing_capture_failed">Échec de la capture, cadrage non mémorisé</string>
+    <string name="batch_mic_denied">Micro refusé — utilisez le bouton Scan</string>
 </resources>

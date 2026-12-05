@@ -43,4 +43,9 @@
     <string name="batch_framing_load_failed">Could not load the captured page</string>
     <string name="batch_preview_fixed">Fixed framing</string>
     <string name="batch_preview_fallback">Previous framing (no detection)</string>
+    <string name="batch_undo_after_failure">Last attempt failed, nothing deleted — say “annule” again to delete the previous page</string>
+    <string name="batch_reason_unknown">unknown error</string>
+    <string name="batch_reason_camera_not_ready">camera not ready</string>
+    <string name="batch_framing_capture_failed">Capture failed, framing not memorized</string>
+    <string name="batch_mic_denied">Microphone permission denied — use the Scan button</string>
 </resources>
