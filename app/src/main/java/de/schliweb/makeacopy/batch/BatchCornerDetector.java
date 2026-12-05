@@ -11,6 +11,7 @@ package de.schliweb.makeacopy.batch;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.os.SystemClock;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -33,6 +34,12 @@ import de.schliweb.makeacopy.utils.image.ImageOps;
 public final class BatchCornerDetector {
 
   private static final String TAG = "BatchCornerDetector";
+
+  /** Optional per-stage timings (ms) filled by {@link #detect(Bitmap, Bitmap, float, Timings)}. */
+  public static final class Timings {
+    public long docQuadMs;
+    public long refineMs;
+  }
 
   private final Context app;
   private final DocQuadRunner docQuadRunner;
@@ -77,10 +84,23 @@ public final class BatchCornerDetector {
    */
   @Nullable
   public Point[] detect(@NonNull Bitmap full, @NonNull Bitmap prescaled, float scale) {
+    return detect(full, prescaled, scale, null);
+  }
+
+  /** Like {@link #detect(Bitmap, Bitmap, float)}, recording stage durations in {@code t}. */
+  @Nullable
+  public Point[] detect(
+      @NonNull Bitmap full, @NonNull Bitmap prescaled, float scale, @Nullable Timings t) {
     try {
       int w = full.getWidth();
       int h = full.getHeight();
-      DetectionResult r = CornerDetectorFactory.forCrop(app, docQuadRunner).detect(prescaled, app);
+      long t0 = SystemClock.elapsedRealtime();
+      DetectionResult r;
+      try {
+        r = CornerDetectorFactory.forCrop(app, docQuadRunner).detect(prescaled, app);
+      } finally {
+        if (t != null) t.docQuadMs = SystemClock.elapsedRealtime() - t0;
+      }
       if (r == null || !r.success) return null;
       Point[] corners = TrapezoidSelectionView.pointsFromDetectionResult(r);
       if (corners == null) return null;
@@ -91,11 +111,16 @@ public final class BatchCornerDetector {
         return null;
       }
       if (BuildConfig.FEATURE_CORNER_REFINEMENT) {
-        corners = EdgeSnapCornerRefiner.refine(full, corners);
+        long t1 = SystemClock.elapsedRealtime();
+        try {
+          corners = EdgeSnapCornerRefiner.refine(full, corners);
+        } finally {
+          if (t != null) t.refineMs = SystemClock.elapsedRealtime() - t1;
+        }
       }
       return corners;
-    } catch (Throwable t) {
-      Log.w(TAG, "detection failed", t);
+    } catch (Throwable e) {
+      Log.w(TAG, "detection failed", e);
       return null;
     }
   }

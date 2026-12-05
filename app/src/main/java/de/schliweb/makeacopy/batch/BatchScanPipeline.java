@@ -12,6 +12,7 @@ package de.schliweb.makeacopy.batch;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.util.Log;
 import androidx.annotation.NonNull;
@@ -105,6 +106,55 @@ public final class BatchScanPipeline {
     }
   }
 
+  /** Per-page stage durations in ms (0 = stage not run) for the timing log line. */
+  private static final class PageTimings {
+    final long start = SystemClock.elapsedRealtime();
+    long decode, prescale, preview, warp, ocr, persist, export, index;
+    final BatchCornerDetector.Timings det = new BatchCornerDetector.Timings();
+    String mode = "?";
+    String source = "-";
+    int w, h;
+    boolean ocrOn;
+    boolean jpeg;
+
+    String format(String prefix) {
+      return prefix
+          + (SystemClock.elapsedRealtime() - start)
+          + " decode="
+          + decode
+          + " prescale="
+          + prescale
+          + " docquad="
+          + det.docQuadMs
+          + " refine="
+          + det.refineMs
+          + " preview="
+          + preview
+          + " warp="
+          + warp
+          + " ocr="
+          + ocr
+          + " persist="
+          + persist
+          + " export="
+          + export
+          + " index="
+          + index
+          + " | mode="
+          + mode
+          + " source="
+          + source
+          + " size="
+          + w
+          + "x"
+          + h
+          + " ocr="
+          + (ocrOn ? "on" : "off")
+          + " format="
+          + (jpeg ? "JPEG" : "PDF");
+    }
+  }
+
   private final Context app;
   private final ScansRepository scansRepository;
   private final BatchScanSettings settings;
@@ -154,32 +204,48 @@ public final class BatchScanPipeline {
     Bitmap prescaled = null;
     Uri exportUri = null;
     String scanId = null;
+    final PageTimings tm = new PageTimings();
     try {
+      long t = SystemClock.elapsedRealtime();
       source = ImageLoader.decode(app, captureFile.getAbsolutePath(), null);
+      tm.decode = SystemClock.elapsedRealtime() - t;
       if (source == null) throw new PipelineException("decode failed", Reason.OTHER);
 
       DetectionListener listener = detectionListener;
       int w = source.getWidth();
       int h = source.getHeight();
+      tm.w = w;
+      tm.h = h;
+      tm.ocrOn = settings.isOcrEnabled();
+      tm.jpeg = settings.isJpeg();
       float scale = ImageOps.detectionScale(w, h);
       // Read once: a settings change mid-page must not mix the two modes.
       final boolean fixedMode = settings.getCropMode() == BatchScanSettings.CropMode.FIXED;
       final Point[] fixedCorners = fixedMode ? settings.getFixedCornersPixels(w, h) : null;
+      tm.mode = fixedMode ? "FIXED" : "AUTO";
       boolean needDetection = !fixedMode;
       // One downscaled copy per page, shared by detection and preview.
       if (scale < 1f && (needDetection || listener != null)) {
+        t = SystemClock.elapsedRealtime();
         prescaled =
             Bitmap.createScaledBitmap(source, Math.round(w * scale), Math.round(h * scale), true);
+        tm.prescale = SystemClock.elapsedRealtime() - t;
       }
-      ResolvedCorners resolved = resolveCorners(source, prescaled, scale, fixedMode, fixedCorners);
+      ResolvedCorners resolved =
+          resolveCorners(source, prescaled, scale, fixedMode, fixedCorners, tm.det);
+      tm.source = resolved.source().name();
       if (listener != null) {
         Bitmap preview = prescaled;
         prescaled = null; // ownership passes to the listener
+        t = SystemClock.elapsedRealtime();
         reportCorners(listener, source, preview, scale, resolved);
+        tm.preview = SystemClock.elapsedRealtime() - t;
       }
+      t = SystemClock.elapsedRealtime();
       warped =
           ImageOps.applyPerspectiveCorrection(
               source, resolved.corners(), ImageOps.WarpMode.AUTO_PROJECTIVE, null);
+      tm.warp = SystemClock.elapsedRealtime() - t;
       if (warped == null) throw new PipelineException("warp failed", Reason.OTHER);
       if (warped != source) {
         recycle(source);
@@ -188,7 +254,8 @@ public final class BatchScanPipeline {
 
       String ocrText = null;
       List<RecognizedWord> words = null;
-      if (settings.isOcrEnabled()) {
+      if (tm.ocrOn) {
+        t = SystemClock.elapsedRealtime();
         try {
           OcrRecognitionPipeline.Attempt best =
               OcrRecognitionPipeline.recognizeBestRotation(
@@ -198,9 +265,10 @@ public final class BatchScanPipeline {
             ocrText = best.result().text;
             words = best.result().words;
           }
-        } catch (Throwable t) {
-          Log.w(TAG, "OCR failed, exporting without text layer", t);
+        } catch (Throwable e) {
+          Log.w(TAG, "OCR failed, exporting without text layer", e);
         }
+        tm.ocr = SystemClock.elapsedRealtime() - t;
       }
 
       scanId = UUID.randomUUID().toString();
@@ -221,15 +289,24 @@ public final class BatchScanPipeline {
               CompletedScan.SOURCE_CAMERA,
               CompletedScan.NO_PDF_PAGE,
               CompletedScan.STATUS_IMPORTED);
+      t = SystemClock.elapsedRealtime();
       ScanPersister.persist(app, inMemory, ocrText, words);
+      tm.persist = SystemClock.elapsedRealtime() - t;
 
+      t = SystemClock.elapsedRealtime();
       exportUri = createInboxTarget();
       exportUri = writeExport(warped, words, exportUri);
       String baseName = displayBaseName(exportUri);
+      tm.export = SystemClock.elapsedRealtime() - t;
+      t = SystemClock.elapsedRealtime();
       String libraryId =
           ScanLibraryIndexer.index(app, scansRepository, baseName, 1, exportUri, ocrText, baseName);
+      tm.index = SystemClock.elapsedRealtime() - t;
+      Log.i(TAG, tm.format("page timings ms: total="));
       return new Result(scanId, exportUri, libraryId);
     } catch (Throwable e) {
+      Log.w(
+          TAG, tm.format("page FAILED (" + e.getClass().getSimpleName() + ") timings ms: total="));
       cleanupPartial(scanId, exportUri);
       if (e instanceof PipelineException pe) throw pe;
       Log.w(TAG, "Pipeline failed", e);
@@ -265,7 +342,8 @@ public final class BatchScanPipeline {
       @Nullable Bitmap prescaled,
       float scale,
       boolean fixedMode,
-      @Nullable Point[] fixed)
+      @Nullable Point[] fixed,
+      BatchCornerDetector.Timings det)
       throws PipelineException {
     final int w = source.getWidth();
     final int h = source.getHeight();
@@ -273,7 +351,7 @@ public final class BatchScanPipeline {
       if (fixed == null) throw new PipelineException("no fixed framing stored", Reason.NO_FRAMING);
       return new ResolvedCorners(fixed, CornersSource.FIXED);
     }
-    Point[] detected = detector.detect(source, prescaled != null ? prescaled : source, scale);
+    Point[] detected = detector.detect(source, prescaled != null ? prescaled : source, scale, det);
     if (detected != null) {
       lastCornersNormalized = BatchScanSettings.normalize(detected, w, h);
       return new ResolvedCorners(detected, CornersSource.DETECTED);
