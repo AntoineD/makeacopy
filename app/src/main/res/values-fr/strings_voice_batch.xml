@@ -24,6 +24,7 @@
     <string name="batch_crop_fixed">Cadrage fixe</string>
     <string name="batch_memorize">Mémoriser le cadrage</string>
     <string name="batch_framing_saved">Cadrage mémorisé</string>
+    <string name="batch_capture_busy">Capture impossible pour le moment</string>
     <string name="batch_framing_failed">Aucun document détecté, cadrage non mémorisé</string>
     <string name="batch_ocr">OCR (couche texte)</string>
     <string name="batch_format">Format</string>
