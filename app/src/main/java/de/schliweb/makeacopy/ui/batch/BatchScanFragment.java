@@ -90,6 +90,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private BatchFeedback feedback;
   private VoiceCommandListener voice;
   private ImageCapture imageCapture;
+  private boolean cameraBindRequested; // main thread; one bind per view lifetime
+  private boolean lastAttemptSaved; // executor thread only
 
   private enum VoiceState {
     STOPPED,
@@ -220,6 +222,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     executor.execute(pipeline::close); // after the already queued pages
     executor.shutdown();
     imageCapture = null;
+    cameraBindRequested = false;
     previewView = null;
     super.onDestroyView();
   }
@@ -235,13 +238,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   /** Binds preview + capture to the view lifecycle once; no-op if already bound. */
   private void bindCamera() {
-    if (imageCapture != null) return;
+    if (cameraBindRequested) return;
+    cameraBindRequested = true;
     final ListenableFuture<ProcessCameraProvider> future =
         ProcessCameraProvider.getInstance(requireContext());
     future.addListener(
         () -> {
           try {
-            if (!isAdded() || previewView == null) return;
+            if (!isAdded() || previewView == null) {
+              cameraBindRequested = false;
+              return;
+            }
             ProcessCameraProvider provider = future.get();
             int rotation =
                 previewView.getDisplay() != null
@@ -260,6 +267,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             imageCapture = capture;
           } catch (ExecutionException | InterruptedException | RuntimeException e) {
             Log.e(TAG, "Camera bind failed", e);
+            cameraBindRequested = false; // allow a later retry
           }
         },
         ContextCompat.getMainExecutor(requireContext()));
@@ -316,6 +324,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   private void failCapture(@Nullable String msg, boolean replacePrevious) {
     sm.onCaptureFinished();
+    // A failed capture breaks the "refais" chain; the flag is owned by the executor thread.
+    if (executor != null && !executor.isShutdown()) {
+      executor.execute(() -> lastAttemptSaved = false);
+    }
     feedback.error();
     setLast(
         getString(
@@ -406,32 +418,38 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         () -> {
           String msg;
           boolean ok = false;
+          // Only replace when the last attempt was actually saved; otherwise the top of the stack
+          // is an older page the user did not ask to redo (failed attempt or "annule").
+          final boolean replace = replacePrevious && lastAttemptSaved;
           try {
             BatchScanPipeline.Result r = pipeline.process(file);
-            if (replacePrevious) {
+            if (replace) {
               // Single-threaded, ordered executor: a previous page still being processed when
               // "refais" was said has already been pushed by the time this task reaches here.
               BatchScanPipeline.Result prev = results.poll();
               if (prev != null) pipeline.undo(prev); // best-effort, failures logged in undo
             }
             results.push(r);
+            lastAttemptSaved = true;
             msg =
                 appCtx.getString(
-                    replacePrevious ? R.string.batch_last_replaced : R.string.batch_last_saved,
+                    replace ? R.string.batch_last_replaced : R.string.batch_last_saved,
                     displayName(r.exportUri()));
             ok = true;
           } catch (BatchScanPipeline.PipelineException e) {
+            lastAttemptSaved = false;
             msg =
                 switch (e.reason) {
                   case NO_DOCUMENT -> failedMsg(
-                      replacePrevious, appCtx.getString(R.string.batch_last_no_document));
+                      replace, appCtx.getString(R.string.batch_last_no_document));
                   case NO_FRAMING -> failedMsg(
-                      replacePrevious, appCtx.getString(R.string.batch_last_no_framing));
-                  default -> failedMsg(replacePrevious, String.valueOf(e.getMessage()));
+                      replace, appCtx.getString(R.string.batch_last_no_framing));
+                  default -> failedMsg(replace, String.valueOf(e.getMessage()));
                 };
           } catch (Throwable t) {
             Log.w(TAG, "Processing failed", t);
-            msg = failedMsg(replacePrevious, String.valueOf(t.getMessage()));
+            lastAttemptSaved = false;
+            msg = failedMsg(replace, String.valueOf(t.getMessage()));
           }
           postResult(ok, msg);
         });
@@ -451,6 +469,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             msg = appCtx.getString(R.string.batch_nothing_to_undo);
           } else {
             pipeline.undo(last);
+            lastAttemptSaved = false;
             msg = appCtx.getString(R.string.batch_last_undone);
           }
           final int count = results.size();
