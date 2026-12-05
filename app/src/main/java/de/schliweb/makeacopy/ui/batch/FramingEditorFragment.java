@@ -107,8 +107,17 @@ public class FramingEditorFragment extends Fragment {
               safe = BitmapUtils.ensureDisplaySafe(full);
               if (safe != full) {
                 // Corners are in the decoded bitmap's pixels; the displayed one is downscaled.
-                TrapezoidSelectionView.scaleImageQuad(
-                    corners, safe.getWidth() / (double) full.getWidth());
+                double sx = safe.getWidth() / (double) full.getWidth();
+                double sy = safe.getHeight() / (double) full.getHeight();
+                if (corners != null) {
+                  for (Point p : corners) {
+                    if (p == null) continue;
+                    p.x *= sx;
+                    p.y *= sy;
+                  }
+                  TrapezoidSelectionView.clampImageQuadToBounds(
+                      corners, safe.getWidth(), safe.getHeight());
+                }
                 full.recycle();
               }
             }

@@ -162,13 +162,16 @@ public final class BatchScanPipeline {
       int w = source.getWidth();
       int h = source.getHeight();
       float scale = ImageOps.detectionScale(w, h);
-      boolean needDetection = settings.getCropMode() != BatchScanSettings.CropMode.FIXED;
+      // Read once: a settings change mid-page must not mix the two modes.
+      final boolean fixedMode = settings.getCropMode() == BatchScanSettings.CropMode.FIXED;
+      final Point[] fixedCorners = fixedMode ? settings.getFixedCornersPixels(w, h) : null;
+      boolean needDetection = !fixedMode;
       // One downscaled copy per page, shared by detection and preview.
       if (scale < 1f && (needDetection || listener != null)) {
         prescaled =
             Bitmap.createScaledBitmap(source, Math.round(w * scale), Math.round(h * scale), true);
       }
-      ResolvedCorners resolved = resolveCorners(source, prescaled, scale);
+      ResolvedCorners resolved = resolveCorners(source, prescaled, scale, fixedMode, fixedCorners);
       if (listener != null) {
         Bitmap preview = prescaled;
         prescaled = null; // ownership passes to the listener
@@ -257,12 +260,16 @@ public final class BatchScanPipeline {
    * @param prescaled {@code source} scaled by {@code scale}; {@code null} when {@code scale} is 1
    *     (then {@code source} itself is used)
    */
-  private ResolvedCorners resolveCorners(Bitmap source, @Nullable Bitmap prescaled, float scale)
+  private ResolvedCorners resolveCorners(
+      Bitmap source,
+      @Nullable Bitmap prescaled,
+      float scale,
+      boolean fixedMode,
+      @Nullable Point[] fixed)
       throws PipelineException {
     final int w = source.getWidth();
     final int h = source.getHeight();
-    if (settings.getCropMode() == BatchScanSettings.CropMode.FIXED) {
-      Point[] fixed = settings.getFixedCornersPixels(w, h);
+    if (fixedMode) {
       if (fixed == null) throw new PipelineException("no fixed framing stored", Reason.NO_FRAMING);
       return new ResolvedCorners(fixed, CornersSource.FIXED);
     }
@@ -378,7 +385,9 @@ public final class BatchScanPipeline {
 
   private String displayBaseName(Uri uri) {
     String name = FileUtils.getDisplayNameFromUri(app, uri);
-    return name != null ? name : "scan";
+    if (name == null || name.isEmpty()) return "scan";
+    int dot = name.lastIndexOf('.');
+    return dot > 0 ? name.substring(0, dot) : name;
   }
 
   private void cleanupPartial(@Nullable String scanId, @Nullable Uri exportUri) {

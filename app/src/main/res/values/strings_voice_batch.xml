@@ -24,6 +24,7 @@
     <string name="batch_crop_fixed">Fixed framing</string>
     <string name="batch_memorize">Memorize framing</string>
     <string name="batch_framing_saved">Framing memorized</string>
+    <string name="batch_capture_busy">Capture not possible right now</string>
     <string name="batch_framing_failed">No document detected, framing not memorized</string>
     <string name="batch_ocr">OCR (text layer)</string>
     <string name="batch_format">Format</string>
