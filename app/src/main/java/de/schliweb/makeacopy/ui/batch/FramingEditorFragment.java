@@ -152,7 +152,8 @@ public class FramingEditorFragment extends Fragment {
     Point[] img =
         CoordinateTransformUtils.transformViewToImageCoordinates(viewCorners, bmp, imageView);
     if (img == null || img.length != 4) {
-      UIUtils.showToast(requireContext(), R.string.batch_framing_failed, Toast.LENGTH_SHORT);
+      UIUtils.showToast(
+          requireContext(), R.string.batch_framing_capture_failed, Toast.LENGTH_SHORT);
       return;
     }
     BatchScanSettings settings = new BatchScanSettings(requireContext());
