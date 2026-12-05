@@ -20,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.GestureDetector;
 import android.view.LayoutInflater;
@@ -105,6 +106,9 @@ import javax.inject.Inject;
 public class BatchScanFragment extends Fragment implements VoiceCommandListener.Callback {
 
   private static final String TAG = "BatchScanFragment";
+
+  /** Shared with the pipeline so one logcat filter shows capture and processing timings. */
+  private static final String TIMING_TAG = "BatchScanPipeline";
 
   /** How long the detected framing stays visible after a page's corners are resolved. */
   private static final long DETECTION_PREVIEW_MS = 1500;
@@ -607,6 +611,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       onFail.accept(null);
       return;
     }
+    final long tCommand = SystemClock.elapsedRealtime();
     main.removeCallbacks(hideDetectionPreview);
     if (detectionPreview != null) detectionPreview.clear();
     final File file;
@@ -633,26 +638,38 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               .getCameraControl()
               .startFocusAndMetering(CameraFragment.buildPreCaptureMeteringAction(center, false));
       fut.addListener(
-          () -> takePicture(ic, file, onFile, onFail),
+          () -> takePicture(ic, file, onFile, onFail, tCommand),
           ContextCompat.getMainExecutor(requireContext()));
     } else {
-      takePicture(ic, file, onFile, onFail);
+      takePicture(ic, file, onFile, onFail, tCommand);
     }
   }
 
   private void takePicture(
-      ImageCapture ic, File file, Consumer<File> onFile, Consumer<String> onFail) {
+      ImageCapture ic, File file, Consumer<File> onFile, Consumer<String> onFail, long tCommand) {
     if (!isAdded() || imageCapture != ic) { // view destroyed while metering
       discard(file);
       onFail.accept(null);
       return;
     }
+    final long tShot = SystemClock.elapsedRealtime();
     ic.takePicture(
         new ImageCapture.OutputFileOptions.Builder(file).build(),
         ContextCompat.getMainExecutor(requireContext()),
         new ImageCapture.OnImageSavedCallback() {
           @Override
           public void onImageSaved(@NonNull ImageCapture.OutputFileResults r) {
+            if (Log.isLoggable(TIMING_TAG, Log.INFO)) {
+              long now = SystemClock.elapsedRealtime();
+              Log.i(
+                  TIMING_TAG,
+                  "capture timings ms: command_to_shot="
+                      + (tShot - tCommand)
+                      + " shot_to_saved="
+                      + (now - tShot)
+                      + " total="
+                      + (now - tCommand));
+            }
             // Short haptic tick confirms the capture, as in CameraFragment.
             HapticsUtils.vibrateOneShot(getContext(), 30L);
             capturing = false;
@@ -849,8 +866,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       discard(file);
       return;
     }
+    final long tEnqueued = SystemClock.elapsedRealtime();
     executor.execute(
         () -> {
+          if (Log.isLoggable(TIMING_TAG, Log.INFO)) {
+            Log.i(TIMING_TAG, "queue wait ms: " + (SystemClock.elapsedRealtime() - tEnqueued));
+          }
           String msg;
           boolean ok = false;
           // Only replace when the last attempt was actually saved; otherwise the top of the stack
