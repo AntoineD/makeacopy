@@ -11,20 +11,25 @@ package de.schliweb.makeacopy.batch;
 
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import java.util.function.LongConsumer;
 
-/** Audio feedback of the batch scan mode (tones only, no audio files). */
+/**
+ * Audio feedback of the batch scan mode (tones only, no audio files). The hook receives the number
+ * of milliseconds the recognizer should be muted before each tone.
+ */
 public final class BatchFeedback {
 
-  /** Called before a tone starts so the recognizer can be muted for that many milliseconds. */
-  public interface MuteHook {
-    void mute(long ms);
-  }
+  /** Extra mute after a tone ends, so its tail is not heard by the recognizer. */
+  public static final long TAIL_MARGIN_MS = 300;
+
+  /** Mute duration while the camera shutter sounds. */
+  public static final long SHUTTER_MUTE_MS = 1000;
 
   private static final int VOLUME = 80;
   private ToneGenerator tone;
-  private final MuteHook hook;
+  private final LongConsumer hook;
 
-  public BatchFeedback(MuteHook hook) {
+  public BatchFeedback(LongConsumer hook) {
     this.hook = hook;
     try {
       tone = new ToneGenerator(AudioManager.STREAM_MUSIC, VOLUME);
@@ -49,7 +54,7 @@ public final class BatchFeedback {
   }
 
   private void play(int toneType, int durationMs) {
-    if (hook != null) hook.mute(durationMs + 300L);
+    if (hook != null) hook.accept(durationMs + TAIL_MARGIN_MS);
     if (tone != null) tone.startTone(toneType, durationMs);
   }
 

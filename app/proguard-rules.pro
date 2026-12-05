@@ -79,3 +79,9 @@
 
 # Ensure generic type info is retained (Gson reads List<CompletedScanEntry> from field signature)
 -keepattributes Signature
+
+# Vosk (offline speech recognition) uses JNA: keep classes/fields accessed from native code
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.** { public *; }
+-keep class org.vosk.** { *; }
+-dontwarn java.awt.**
