@@ -1,0 +1,63 @@
+/*
+ * Copyright 2026 Christian Kierdorf
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ */
+package de.schliweb.makeacopy.voice;
+
+import java.text.Normalizer;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** French voice commands of the batch scan mode. */
+public enum VoiceCommand {
+  SCAN("scan"),
+  ANNULE("annule"),
+  REFAIS("refais"),
+  PAUSE("pause"),
+  REPRENDS("reprends"),
+  TERMINE("termine");
+
+  /** Vosk grammar (JSON array) restricting recognition to the commands. */
+  public static final String GRAMMAR_JSON =
+      "[\"scan\",\"annule\",\"refais\",\"pause\",\"reprends\",\"terminé\",\"[unk]\"]";
+
+  private static final Pattern TEXT_FIELD = Pattern.compile("\"text\"\\s*:\\s*\"([^\"]*)\"");
+
+  private final String word;
+
+  VoiceCommand(String word) {
+    this.word = word;
+  }
+
+  /**
+   * Parses a Vosk final result such as {@code {"text" : "scan"}}.
+   *
+   * @return the last known command contained in the text, or {@code null} if there is none
+   */
+  public static VoiceCommand parse(String voskResultJson) {
+    if (voskResultJson == null) return null;
+    Matcher m = TEXT_FIELD.matcher(voskResultJson);
+    if (!m.find()) return null;
+    String text = normalize(m.group(1));
+    if (text.isEmpty()) return null;
+    VoiceCommand found = null;
+    for (String token : text.split("\\s+")) {
+      for (VoiceCommand c : values()) {
+        if (c.word.equals(token)) found = c;
+      }
+    }
+    return found;
+  }
+
+  private static String normalize(String s) {
+    String lower = s.trim().toLowerCase(Locale.ROOT);
+    String decomposed = Normalizer.normalize(lower, Normalizer.Form.NFD);
+    return decomposed.replaceAll("\\p{M}+", "");
+  }
+}

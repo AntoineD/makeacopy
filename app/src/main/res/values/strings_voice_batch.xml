@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="batch_scan_cd">Voice batch mode</string>
+    <string name="batch_title">Voice batch scan</string>
+    <string name="batch_status_loading">Loading voice model…</string>
+    <string name="batch_status_listening">Listening: say \"scan\"</string>
+    <string name="batch_status_paused">Paused: say \"reprends\"</string>
+    <string name="batch_status_capturing">Capturing…</string>
+    <string name="batch_status_processing">Processing: %1$d</string>
+    <string name="batch_pages">Pages saved: %1$d</string>
+    <string name="batch_last_saved">Saved: %1$s</string>
+    <string name="batch_last_no_document">Failed: no document found</string>
+    <string name="batch_last_failed">Failed: %1$s</string>
+    <string name="batch_last_undone">Last scan deleted</string>
+    <string name="batch_nothing_to_undo">Nothing to undo</string>
+    <string name="batch_need_inbox">Choose a destination folder first (settings)</string>
+    <string name="batch_need_permissions">Camera and microphone permissions are required</string>
+    <string name="batch_voice_error">Voice recognition error: %1$s</string>
+    <string name="batch_settings">Batch settings</string>
+    <string name="batch_done">Done</string>
+    <string name="batch_crop_mode">Framing</string>
+    <string name="batch_crop_auto">Automatic detection</string>
+    <string name="batch_crop_fixed">Fixed framing</string>
+    <string name="batch_memorize">Memorize framing</string>
+    <string name="batch_framing_saved">Framing memorized</string>
+    <string name="batch_framing_failed">No document detected, framing not memorized</string>
+    <string name="batch_ocr">OCR (text layer)</string>
+    <string name="batch_format">Format</string>
+    <string name="batch_format_pdf">PDF</string>
+    <string name="batch_format_jpeg">JPEG</string>
+    <string name="batch_inbox_current">Destination folder: %1$s</string>
+    <string name="batch_inbox_none">No destination folder selected</string>
+    <string name="batch_choose_inbox">Choose destination folder</string>
+</resources>

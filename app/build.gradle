@@ -56,6 +56,8 @@ android {
         buildConfigField "boolean", "FEATURE_DOCQUAD_ROTATION_TTA", "true"
         buildConfigField "boolean", "FEATURE_FOCUS_QUALITY_INDICATOR", "true"
 
+        manifestPlaceholders = [appLabel: "@string/app_name"]
+
         if (isLight) {
             applicationIdSuffix ".light"
             versionNameSuffix "-light"
@@ -94,6 +96,9 @@ android {
     buildTypes {
         debug {
             enableUnitTestCoverage = true
+            // Voice fork: installs next to the F-Droid build (different id, different label)
+            applicationIdSuffix ".voice"
+            manifestPlaceholders = [appLabel: "MakeACopy Voice"]
         }
         release {
             minifyEnabled = true
@@ -206,6 +211,9 @@ dependencies {
     implementation libs.navigation.ui
     implementation libs.activity
 
+
+    // Offline speech recognition for the voice batch scan mode
+    implementation libs.vosk.android
 
     // JSON serialization for registry
     implementation libs.gson

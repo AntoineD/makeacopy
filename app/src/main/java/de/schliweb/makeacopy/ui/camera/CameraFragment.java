@@ -322,6 +322,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
     setupVolumeKeyShutter(root);
     applyA11yAnnouncementTargets();
     setupLibraryButton();
+    setupBatchScanButton();
     setupReviewButtons();
 
     // Camera permission
@@ -614,6 +615,18 @@ public class CameraFragment extends Fragment implements SensorEventListener {
       captureImage();
     }
     return true; // consume to suppress actual volume change
+  }
+
+  /** Entry to the voice batch scan mode. */
+  private void setupBatchScanButton() {
+    binding.buttonBatchScan.setOnClickListener(
+        v -> {
+          try {
+            Navigation.findNavController(requireView()).navigate(R.id.navigation_batch_scan);
+          } catch (IllegalArgumentException | IllegalStateException ex) {
+            Log.w(TAG, "Navigation to batch scan failed", ex);
+          }
+        });
   }
 
   /** Library entry from Camera screen (feature-gated). */
