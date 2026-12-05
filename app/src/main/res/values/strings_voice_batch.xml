@@ -35,4 +35,11 @@
     <string name="batch_last_replaced">Replaced: %1$s</string>
     <string name="batch_last_failed_kept">Failed (%1$s) — previous page kept</string>
     <string name="batch_model_missing">Voice model not included in this build</string>
+    <string name="batch_framing_title">Adjust framing</string>
+    <string name="batch_framing_hint">Drag the corners onto the page edges, then validate</string>
+    <string name="batch_framing_validate">Validate</string>
+    <string name="batch_framing_retake">Retake</string>
+    <string name="batch_framing_load_failed">Could not load the captured page</string>
+    <string name="batch_preview_fixed">Fixed framing</string>
+    <string name="batch_preview_fallback">Previous framing (no detection)</string>
 </resources>

@@ -452,6 +452,10 @@ public class TrapezoidSelectionView extends View {
             return t;
           });
   @Nullable private Future<?> cornerTask;
+
+  /** Corners given to {@link #setImageBitmapWithCorners} before the first layout. */
+  @Nullable private Point[] pendingImageCorners;
+
   private volatile int requestedInitSeq = 0; // debouncing/cancellation token
 
   // Debounce window for the auto-initialization triggered by onSizeChanged. When the crop screen
@@ -1233,9 +1237,8 @@ public class TrapezoidSelectionView extends View {
                   // Use central constant to match live preview detection resolution for consistent
                   // results
                   Bitmap work = bmp;
-                  int maxEdge = ImageOps.DETECTION_MAX_EDGE;
                   int bw = bmp.getWidth(), bh = bmp.getHeight();
-                  float s = Math.min(1f, maxEdge / (float) Math.max(bw, bh));
+                  float s = ImageOps.detectionScale(bw, bh);
                   if (s < 1f) {
                     work =
                         Bitmap.createScaledBitmap(
@@ -1369,7 +1372,7 @@ public class TrapezoidSelectionView extends View {
   }
 
   @Nullable
-  static de.schliweb.makeacopy.utils.geom.Point[] pointsFromDetectionResult(
+  public static de.schliweb.makeacopy.utils.geom.Point[] pointsFromDetectionResult(
       @Nullable DetectionResult r) {
     if (r == null || r.cornersOriginalTLTRBRBL == null || r.cornersOriginalTLTRBRBL.length != 4) {
       return null;
@@ -1386,14 +1389,20 @@ public class TrapezoidSelectionView extends View {
     return points;
   }
 
-  static void scaleImageQuadToOriginal(
+  public static void scaleImageQuadToOriginal(
       @Nullable de.schliweb.makeacopy.utils.geom.Point[] quad, float scaleToOrig) {
     if (quad == null || scaleToOrig >= 1f) return;
-    double inv = 1.0 / scaleToOrig;
+    scaleImageQuad(quad, 1.0 / scaleToOrig);
+  }
+
+  /** Multiplies all coordinates of {@code quad} by {@code factor} (in place). */
+  public static void scaleImageQuad(
+      @Nullable de.schliweb.makeacopy.utils.geom.Point[] quad, double factor) {
+    if (quad == null) return;
     for (de.schliweb.makeacopy.utils.geom.Point p : quad) {
       if (p != null) {
-        p.x *= inv;
-        p.y *= inv;
+        p.x *= factor;
+        p.y *= factor;
       }
     }
   }
@@ -1405,7 +1414,7 @@ public class TrapezoidSelectionView extends View {
    * #isValidImageQuad} is strict; without clamping such a detection would be discarded entirely.
    * Non-finite coordinates are left untouched so that validation still rejects them.
    */
-  static void clampImageQuadToBounds(
+  public static void clampImageQuadToBounds(
       @Nullable de.schliweb.makeacopy.utils.geom.Point[] quad, int imgW, int imgH) {
     if (quad == null || imgW <= 0 || imgH <= 0) return;
     for (de.schliweb.makeacopy.utils.geom.Point p : quad) {
@@ -1564,7 +1573,7 @@ public class TrapezoidSelectionView extends View {
     }
   }
 
-  static boolean isValidImageQuad(
+  public static boolean isValidImageQuad(
       de.schliweb.makeacopy.utils.geom.Point[] quad, int imgW, int imgH) {
     if (quad == null || quad.length != 4 || imgW <= 0 || imgH <= 0) return false;
 
@@ -2074,7 +2083,11 @@ public class TrapezoidSelectionView extends View {
             + orientationName);
 
     // Initialize corners when the view size is first determined
-    if (!initialized) {
+    if (pendingImageCorners != null) {
+      Point[] pending = pendingImageCorners;
+      pendingImageCorners = null;
+      setCornersFromImageCoordinates(pending);
+    } else if (!initialized) {
       Log.d(TAG, "Scheduling corners initialization via posted runnable");
       // Debounce any previous requests and post a fresh one. Use a delayed post so that the rapid
       // succession of onSizeChanged events during initial layout (inset/IME size jumps) collapses
@@ -3339,6 +3352,46 @@ public class TrapezoidSelectionView extends View {
   }
 
   /**
+   * Sets the image bitmap together with known corners, without running this view's own corner
+   * detection. Cancels any pending initialization. The corners are applied once the view is laid
+   * out (immediately if it already is).
+   *
+   * @param bitmap the image to show
+   * @param imageCorners TL, TR, BR, BL in pixels of {@code bitmap}; when null or not a valid quad,
+   *     a default inset rectangle is used instead
+   */
+  public void setImageBitmapWithCorners(@NonNull Bitmap bitmap, @Nullable Point[] imageCorners) {
+    removeCallbacks(initCornersRunnable);
+    if (cornerTask != null) {
+      cornerTask.cancel(true);
+      cornerTask = null;
+    }
+    requestedInitSeq++;
+    imageBitmap = bitmap;
+    lastBitmapWidth = bitmap.getWidth();
+    lastBitmapHeight = bitmap.getHeight();
+    lastAutoInitBitmap = bitmap; // setImageBitmap(bitmap) would not re-detect either
+    int bw = bitmap.getWidth();
+    int bh = bitmap.getHeight();
+    if (imageCorners == null || !isValidImageQuad(imageCorners, bw, bh)) {
+      imageCorners =
+          new Point[] {
+            new Point(bw * 0.1, bh * 0.1),
+            new Point(bw * 0.9, bh * 0.1),
+            new Point(bw * 0.9, bh * 0.9),
+            new Point(bw * 0.1, bh * 0.9)
+          };
+    }
+    if (getWidth() > 0 && getHeight() > 0) {
+      pendingImageCorners = null;
+      setCornersFromImageCoordinates(imageCorners);
+    } else {
+      pendingImageCorners = imageCorners; // applied in onSizeChanged
+    }
+    invalidate();
+  }
+
+  /**
    * The bitmap instance for which corner auto-initialization was last scheduled. Used to skip
    * redundant detection runs when the same bitmap is set again (e.g. view setup followed by the
    * ViewModel observer delivering the identical instance).
@@ -3387,6 +3440,7 @@ public class TrapezoidSelectionView extends View {
     // If the bitmap is null, do not (re)start corner initialization. Just cancel pending work and
     // redraw.
     if (bitmap == null) {
+      pendingImageCorners = null;
       // Cancel any pending or running initialization tasks
       try {
         removeCallbacks(initCornersRunnable);

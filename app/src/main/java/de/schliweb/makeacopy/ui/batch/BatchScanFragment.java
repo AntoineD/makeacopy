@@ -10,8 +10,11 @@
 package de.schliweb.makeacopy.ui.batch;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -29,8 +32,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageCaptureException;
@@ -53,6 +58,7 @@ import de.schliweb.makeacopy.batch.BatchScanStateMachine;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
+import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.ui.UIUtils;
 import de.schliweb.makeacopy.voice.VoiceCommand;
 import de.schliweb.makeacopy.voice.VoiceCommandListener;
@@ -76,6 +82,13 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   private static final String TAG = "BatchScanFragment";
 
+  /** How long the detected framing stays visible after a page's corners are resolved. */
+  private static final long DETECTION_PREVIEW_MS = 1500;
+
+  private static final int COLOR_DETECTED = Color.rgb(255, 102, 0); // as the crop overlay
+  private static final int COLOR_FIXED = Color.rgb(0, 200, 255);
+  private static final int COLOR_FALLBACK = Color.rgb(255, 255, 0);
+
   @Inject DocQuadRunner docQuadRunner;
   @Inject ScansRepository scansRepository;
 
@@ -84,7 +97,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private final Deque<BatchScanPipeline.Result> results = new ArrayDeque<>(); // executor thread
   private ExecutorService executor;
 
-  private android.content.Context appCtx;
+  private Context appCtx;
   private BatchScanSettings settings;
   private BatchScanPipeline pipeline;
   private BatchFeedback feedback;
@@ -92,6 +105,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private ImageCapture imageCapture;
   private boolean cameraBindRequested; // main thread; one bind per view lifetime
   private boolean lastAttemptSaved; // executor thread only
+  private boolean retakePending; // main thread; framing retake waiting for the camera
 
   private enum VoiceState {
     STOPPED,
@@ -114,6 +128,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private TextView pagesView;
   private TextView lastView;
   private Button scanButton;
+  @Nullable private DetectionPreviewView detectionPreview;
+  @Nullable private AlertDialog settingsDialog;
+  private final Runnable hideDetectionPreview =
+      () -> {
+        if (detectionPreview != null) detectionPreview.clear();
+      };
   @Nullable private TextView inboxLabel;
 
   private boolean permissionsRequested; // ask at most once per fragment instance
@@ -123,6 +143,13 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onCreate(@Nullable Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    // Tied to the fragment (not the view): the editor answers while this fragment's view is gone.
+    getParentFragmentManager()
+        .setFragmentResultListener(
+            FramingEditorFragment.RESULT_KEY,
+            this,
+            (key, result) ->
+                onFramingResult(result.getString(FramingEditorFragment.RESULT_OUTCOME)));
     permissionLauncher =
         registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
@@ -172,6 +199,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     pagesView = view.findViewById(R.id.batch_pages);
     lastView = view.findViewById(R.id.batch_last);
     scanButton = view.findViewById(R.id.batch_button_scan);
+    detectionPreview = view.findViewById(R.id.batch_detection_preview);
 
     appCtx = requireContext().getApplicationContext();
     settings = new BatchScanSettings(requireContext());
@@ -198,6 +226,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onResume() {
     super.onResume();
+    pipeline.setDetectionListener(this::onCornersResolved); // preview only while visible
     if (hasPermissions()) {
       bindCamera();
       startVoiceIfReady();
@@ -208,6 +237,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   @Override
   public void onPause() {
+    pipeline.setDetectionListener(null);
     voice.stop();
     voiceState = VoiceState.STOPPED;
     super.onPause();
@@ -217,6 +247,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   public void onDestroyView() {
     requireActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     main.removeCallbacksAndMessages(null);
+    if (detectionPreview != null) detectionPreview.clear();
+    detectionPreview = null;
+    if (settingsDialog != null) settingsDialog.dismiss();
+    settingsDialog = null;
+    pipeline.setDetectionListener(null);
     voice.shutdown();
     feedback.release();
     executor.execute(pipeline::close); // after the already queued pages
@@ -265,6 +300,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             provider.bindToLifecycle(
                 getViewLifecycleOwner(), CameraSelector.DEFAULT_BACK_CAMERA, preview, capture);
             imageCapture = capture;
+            if (retakePending) {
+              retakePending = false;
+              memorizeFraming();
+            }
           } catch (ExecutionException | InterruptedException | RuntimeException e) {
             Log.e(TAG, "Camera bind failed", e);
             cameraBindRequested = false; // allow a later retry
@@ -279,6 +318,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       failCapture(null, replacePrevious);
       return;
     }
+    main.removeCallbacks(hideDetectionPreview);
+    if (detectionPreview != null) detectionPreview.clear();
     final File file;
     try {
       file = File.createTempFile("batch_", ".jpg", requireContext().getCacheDir());
@@ -310,6 +351,48 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             failCapture(e.getMessage(), replacePrevious);
           }
         });
+  }
+
+  /** Executor thread: shows the resolved framing briefly over the camera preview. */
+  private void onCornersResolved(
+      @NonNull Bitmap preview,
+      @NonNull Point[] corners,
+      @NonNull BatchScanPipeline.CornersSource source) {
+    main.post(
+        () -> {
+          if (!isUsable() || detectionPreview == null || !isResumed()) {
+            if (!preview.isRecycled()) preview.recycle();
+            return;
+          }
+          @ColorInt
+          int color =
+              switch (source) {
+                case FIXED -> COLOR_FIXED;
+                case FALLBACK_PREVIOUS -> COLOR_FALLBACK;
+                default -> COLOR_DETECTED;
+              };
+          String label =
+              switch (source) {
+                case FIXED -> getString(R.string.batch_preview_fixed);
+                case FALLBACK_PREVIOUS -> getString(R.string.batch_preview_fallback);
+                default -> null;
+              };
+          main.removeCallbacks(hideDetectionPreview);
+          detectionPreview.show(preview, corners, color, label);
+          main.postDelayed(hideDetectionPreview, DETECTION_PREVIEW_MS);
+        });
+  }
+
+  /** Outcome reported by the framing editor once this screen is shown again. */
+  private void onFramingResult(@Nullable String outcome) {
+    if (FramingEditorFragment.OUTCOME_SAVED.equals(outcome)) {
+      if (feedback != null) feedback.saved();
+      UIUtils.showToast(requireContext(), R.string.batch_framing_saved, Toast.LENGTH_SHORT);
+    } else if (FramingEditorFragment.OUTCOME_RETAKE.equals(outcome)) {
+      // The camera is bound again after the view was recreated; capture once it is ready.
+      if (imageCapture != null) memorizeFraming();
+      else retakePending = true;
+    }
   }
 
   /** False once the fragment is detached or the executor is gone (mode left mid-capture). */
@@ -570,12 +653,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
     refreshInboxLabel();
 
-    new MaterialAlertDialogBuilder(requireContext())
-        .setTitle(R.string.batch_settings)
-        .setView(v)
-        .setPositiveButton(android.R.string.ok, null)
-        .setOnDismissListener(d -> inboxLabel = null)
-        .show();
+    settingsDialog =
+        new MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.batch_settings)
+            .setView(v)
+            .setPositiveButton(android.R.string.ok, null)
+            .setOnDismissListener(
+                d -> {
+                  inboxLabel = null;
+                  settingsDialog = null;
+                })
+            .show();
   }
 
   private void refreshInboxLabel() {
@@ -592,28 +680,26 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     inboxLabel.setText(text);
   }
 
-  /** Captures a reference page, detects it and stores its corners for FIXED mode. */
+  /**
+   * Captures a reference page and opens the framing editor, where the user validates / adjusts the
+   * detected framing. The editor owns (and deletes) the capture file.
+   */
   private void memorizeFraming() {
     if (sm.onCommand(VoiceCommand.SCAN) != BatchScanStateMachine.Action.CAPTURE) return;
     feedback.understood();
     capture(
         false,
-        file ->
-            executor.execute(
-                () -> {
-                  double[][] c = pipeline.detectNormalized(file);
-                  if (c != null) settings.setFixedCorners(c);
-                  final boolean ok = c != null;
-                  main.post(
-                      () -> {
-                        if (!isAdded()) return;
-                        if (ok) feedback.saved();
-                        else feedback.error();
-                        UIUtils.showToast(
-                            requireContext(),
-                            ok ? R.string.batch_framing_saved : R.string.batch_framing_failed,
-                            Toast.LENGTH_SHORT);
-                      });
-                }));
+        file -> {
+          if (settingsDialog != null) settingsDialog.dismiss();
+          Bundle args = new Bundle();
+          args.putString(FramingEditorFragment.ARG_PATH, file.getAbsolutePath());
+          try {
+            NavHostFragment.findNavController(this).navigate(R.id.navigation_batch_framing, args);
+          } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot open framing editor", e);
+            discard(file);
+            feedback.error();
+          }
+        });
   }
 }

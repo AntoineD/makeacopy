@@ -18,9 +18,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
-import de.schliweb.makeacopy.ml.corners.CornerDetectorFactory;
-import de.schliweb.makeacopy.ml.corners.DetectionResult;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
+import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.ui.export.BackgroundOcr;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.ScanLibraryIndexer;
@@ -36,6 +35,7 @@ import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.image.DocumentCleanupMode;
 import de.schliweb.makeacopy.utils.image.ImageLoader;
 import de.schliweb.makeacopy.utils.image.ImageOps;
+import de.schliweb.makeacopy.utils.infra.FileUtils;
 import de.schliweb.makeacopy.utils.ocr.MultiColumnOcrPrefs;
 import de.schliweb.makeacopy.utils.ocr.OCRHelper;
 import de.schliweb.makeacopy.utils.ocr.OcrRecognitionPipeline;
@@ -66,6 +66,26 @@ public final class BatchScanPipeline {
   /** A saved page; kept by the caller for {@code annule}. */
   public record Result(String scanId, Uri exportUri, String libraryId) {}
 
+  /** Where the corners used for a page came from. */
+  public enum CornersSource {
+    DETECTED,
+    FIXED,
+    FALLBACK_PREVIOUS
+  }
+
+  /**
+   * Receives the resolved corners of each page, on the processing thread. The listener owns {@code
+   * preview} (the page downscaled to {@link ImageOps#DETECTION_MAX_EDGE}) and must recycle it. No
+   * preview is built while no listener is set.
+   */
+  public interface DetectionListener {
+    void onCornersResolved(
+        @NonNull Bitmap preview, @NonNull Point[] cornersInPreview, @NonNull CornersSource source);
+  }
+
+  /** Corners (pixels of the full page) with their origin. */
+  private record ResolvedCorners(Point[] corners, CornersSource source) {}
+
   /** Why a page could not be processed. */
   public enum Reason {
     /** No document outline could be determined. */
@@ -86,9 +106,10 @@ public final class BatchScanPipeline {
   }
 
   private final Context app;
-  private final DocQuadRunner docQuadRunner;
   private final ScansRepository scansRepository;
   private final BatchScanSettings settings;
+  private final BatchCornerDetector detector;
+  private volatile DetectionListener detectionListener;
 
   /** Corners of the last successful AUTO detection; fallback for pages without detection. */
   private double[][] lastCornersNormalized;
@@ -101,9 +122,14 @@ public final class BatchScanPipeline {
       ScansRepository scansRepository,
       BatchScanSettings settings) {
     this.app = ctx.getApplicationContext();
-    this.docQuadRunner = docQuadRunner;
     this.scansRepository = scansRepository;
     this.settings = settings;
+    this.detector = new BatchCornerDetector(app, docQuadRunner);
+  }
+
+  /** Sets the listener notified for every page once its corners are known (may be null). */
+  public void setDetectionListener(@Nullable DetectionListener l) {
+    this.detectionListener = l;
   }
 
   /** Releases the OCR engine. Call on the processing thread after the last page. */
@@ -120,38 +146,37 @@ public final class BatchScanPipeline {
     return s != null && InboxExporter.hasValidPermission(ctx, Uri.parse(s));
   }
 
-  /**
-   * Detects the document in a capture and returns normalized corners TL,TR,BR,BL, or {@code null}.
-   * Deletes the file.
-   */
-  @Nullable
-  public double[][] detectNormalized(@NonNull File captureFile) {
-    Bitmap bmp = null;
-    try {
-      bmp = ImageLoader.decode(app, captureFile.getAbsolutePath(), null);
-      return bmp == null ? null : detect(bmp);
-    } finally {
-      recycle(bmp);
-      //noinspection ResultOfMethodCallIgnored
-      captureFile.delete();
-    }
-  }
-
   /** Runs the whole pipeline for one capture file (deleted afterwards). */
   @NonNull
   public Result process(@NonNull File captureFile) throws PipelineException {
     Bitmap source = null;
     Bitmap warped = null;
+    Bitmap prescaled = null;
     Uri exportUri = null;
     String scanId = null;
     try {
       source = ImageLoader.decode(app, captureFile.getAbsolutePath(), null);
       if (source == null) throw new PipelineException("decode failed", Reason.OTHER);
 
-      Point[] corners = resolveCorners(source);
+      DetectionListener listener = detectionListener;
+      int w = source.getWidth();
+      int h = source.getHeight();
+      float scale = ImageOps.detectionScale(w, h);
+      boolean needDetection = settings.getCropMode() != BatchScanSettings.CropMode.FIXED;
+      // One downscaled copy per page, shared by detection and preview.
+      if (scale < 1f && (needDetection || listener != null)) {
+        prescaled =
+            Bitmap.createScaledBitmap(source, Math.round(w * scale), Math.round(h * scale), true);
+      }
+      ResolvedCorners resolved = resolveCorners(source, prescaled, scale);
+      if (listener != null) {
+        Bitmap preview = prescaled;
+        prescaled = null; // ownership passes to the listener
+        reportCorners(listener, source, preview, scale, resolved);
+      }
       warped =
           ImageOps.applyPerspectiveCorrection(
-              source, corners, ImageOps.WarpMode.AUTO_PROJECTIVE, null);
+              source, resolved.corners(), ImageOps.WarpMode.AUTO_PROJECTIVE, null);
       if (warped == null) throw new PipelineException("warp failed", Reason.OTHER);
       if (warped != source) {
         recycle(source);
@@ -209,6 +234,7 @@ public final class BatchScanPipeline {
     } finally {
       recycle(source);
       recycle(warped);
+      recycle(prescaled);
       //noinspection ResultOfMethodCallIgnored
       captureFile.delete();
     }
@@ -227,46 +253,55 @@ public final class BatchScanPipeline {
 
   // ---- internals ----
 
-  private Point[] resolveCorners(Bitmap bmp) throws PipelineException {
-    final int w = bmp.getWidth();
-    final int h = bmp.getHeight();
-    double[][] norm;
+  /**
+   * @param prescaled {@code source} scaled by {@code scale}; {@code null} when {@code scale} is 1
+   *     (then {@code source} itself is used)
+   */
+  private ResolvedCorners resolveCorners(Bitmap source, @Nullable Bitmap prescaled, float scale)
+      throws PipelineException {
+    final int w = source.getWidth();
+    final int h = source.getHeight();
     if (settings.getCropMode() == BatchScanSettings.CropMode.FIXED) {
-      norm = settings.getFixedCorners();
-      if (norm == null) throw new PipelineException("no fixed framing stored", Reason.NO_FRAMING);
-    } else {
-      norm = detect(bmp);
-      if (norm != null) {
-        lastCornersNormalized = norm;
-      } else {
-        norm = lastCornersNormalized;
-        if (norm == null) throw new PipelineException("no document found", Reason.NO_DOCUMENT);
-      }
+      Point[] fixed = settings.getFixedCornersPixels(w, h);
+      if (fixed == null) throw new PipelineException("no fixed framing stored", Reason.NO_FRAMING);
+      return new ResolvedCorners(fixed, CornersSource.FIXED);
     }
-    Point[] p = new Point[4];
-    for (int i = 0; i < 4; i++) p[i] = new Point(norm[i][0] * w, norm[i][1] * h);
-    return p;
+    Point[] detected = detector.detect(source, prescaled != null ? prescaled : source, scale);
+    if (detected != null) {
+      lastCornersNormalized = BatchScanSettings.normalize(detected, w, h);
+      return new ResolvedCorners(detected, CornersSource.DETECTED);
+    }
+    if (lastCornersNormalized == null) {
+      throw new PipelineException("no document found", Reason.NO_DOCUMENT);
+    }
+    return new ResolvedCorners(
+        BatchScanSettings.denormalize(lastCornersNormalized, w, h),
+        CornersSource.FALLBACK_PREVIOUS);
   }
 
-  @Nullable
-  private double[][] detect(Bitmap bmp) {
+  /**
+   * Hands the downscaled page and its corners to the listener, which takes ownership of {@code
+   * prescaled} (or of a copy of {@code source} when no downscaling was needed); never throws.
+   */
+  private void reportCorners(
+      DetectionListener listener,
+      Bitmap source,
+      @Nullable Bitmap prescaled,
+      float scale,
+      ResolvedCorners resolved) {
+    Bitmap preview = prescaled;
     try {
-      DetectionResult r = CornerDetectorFactory.forCrop(app, docQuadRunner).detect(bmp, app);
-      if (r == null
-          || !r.success
-          || r.cornersOriginalTLTRBRBL == null
-          || r.cornersOriginalTLTRBRBL.length != 4) {
-        return null;
-      }
-      double[][] n = new double[4][2];
-      for (int i = 0; i < 4; i++) {
-        n[i][0] = r.cornersOriginalTLTRBRBL[i][0] / bmp.getWidth();
-        n[i][1] = r.cornersOriginalTLTRBRBL[i][1] / bmp.getHeight();
-      }
-      return n;
+      if (preview == null) preview = source.copy(Bitmap.Config.ARGB_8888, false);
+      if (preview == null) return;
+      Point[] inPreview = new Point[4];
+      for (int i = 0; i < 4; i++) inPreview[i] = resolved.corners()[i].clone();
+      TrapezoidSelectionView.scaleImageQuad(inPreview, scale);
+      Bitmap handed = preview;
+      preview = null;
+      listener.onCornersResolved(handed, inPreview, resolved.source());
     } catch (Throwable t) {
-      Log.w(TAG, "detection failed", t);
-      return null;
+      Log.w(TAG, "detection preview failed", t);
+      recycle(preview);
     }
   }
 
@@ -342,7 +377,7 @@ public final class BatchScanPipeline {
   }
 
   private String displayBaseName(Uri uri) {
-    String name = de.schliweb.makeacopy.utils.infra.FileUtils.getDisplayNameFromUri(app, uri);
+    String name = FileUtils.getDisplayNameFromUri(app, uri);
     return name != null ? name : "scan";
   }
 

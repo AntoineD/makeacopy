@@ -1,0 +1,193 @@
+/*
+ * Copyright 2026 Christian Kierdorf
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ */
+package de.schliweb.makeacopy.ui.batch;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.Toast;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.navigation.fragment.NavHostFragment;
+import dagger.hilt.android.AndroidEntryPoint;
+import de.schliweb.makeacopy.R;
+import de.schliweb.makeacopy.batch.BatchCornerDetector;
+import de.schliweb.makeacopy.batch.BatchScanSettings;
+import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
+import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
+import de.schliweb.makeacopy.utils.geom.Point;
+import de.schliweb.makeacopy.utils.image.BitmapUtils;
+import de.schliweb.makeacopy.utils.image.CoordinateTransformUtils;
+import de.schliweb.makeacopy.utils.image.ImageLoader;
+import de.schliweb.makeacopy.utils.ui.UIUtils;
+import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import javax.inject.Inject;
+
+/**
+ * Lets the user validate and adjust the framing detected on a reference capture before it is
+ * memorized for the FIXED crop mode. Wires {@link TrapezoidSelectionView} like the crop screen (no
+ * curved mode). The capture file path is passed as argument; this fragment deletes the file when it
+ * is finished with it.
+ */
+@AndroidEntryPoint
+public class FramingEditorFragment extends Fragment {
+
+  private static final String TAG = "FramingEditorFragment";
+  public static final String ARG_PATH = "capture_path";
+
+  /** Fragment Result API key and fields used to report the outcome to the batch screen. */
+  public static final String RESULT_KEY = "batch_framing_result";
+
+  public static final String RESULT_OUTCOME = "outcome";
+  public static final String OUTCOME_SAVED = "saved";
+  public static final String OUTCOME_RETAKE = "retake";
+  public static final String OUTCOME_CANCEL = "cancel";
+
+  @Inject DocQuadRunner docQuadRunner;
+
+  private ExecutorService executor;
+  private ImageView imageView;
+  private TrapezoidSelectionView selectionView;
+  private View validateButton;
+  @Nullable private Bitmap displayed; // what the views show; image coordinates refer to it
+  private File captureFile;
+
+  @Nullable
+  @Override
+  public View onCreateView(
+      @NonNull LayoutInflater inflater,
+      @Nullable ViewGroup container,
+      @Nullable Bundle savedInstanceState) {
+    return inflater.inflate(R.layout.fragment_batch_framing, container, false);
+  }
+
+  @Override
+  public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+    super.onViewCreated(view, savedInstanceState);
+    imageView = view.findViewById(R.id.framing_image);
+    selectionView = view.findViewById(R.id.framing_selection);
+    validateButton = view.findViewById(R.id.framing_validate);
+    selectionView.setDocQuadRunner(docQuadRunner);
+    validateButton.setEnabled(false);
+    view.findViewById(R.id.framing_cancel).setOnClickListener(v -> finish(OUTCOME_CANCEL));
+    view.findViewById(R.id.framing_retake).setOnClickListener(v -> finish(OUTCOME_RETAKE));
+    validateButton.setOnClickListener(v -> validate());
+
+    String path = getArguments() != null ? getArguments().getString(ARG_PATH) : null;
+    captureFile = path != null ? new File(path) : null;
+    if (captureFile == null || !captureFile.exists()) {
+      failLoad();
+      return;
+    }
+    executor = Executors.newSingleThreadExecutor();
+    final Context app = requireContext().getApplicationContext();
+    executor.execute(
+        () -> {
+          Bitmap safe = null;
+          Point[] corners = null;
+          try {
+            Bitmap full = ImageLoader.decode(app, captureFile.getAbsolutePath(), null);
+            if (full != null) {
+              corners = new BatchCornerDetector(app, docQuadRunner).detect(full);
+              safe = BitmapUtils.ensureDisplaySafe(full);
+              if (safe != full) {
+                // Corners are in the decoded bitmap's pixels; the displayed one is downscaled.
+                TrapezoidSelectionView.scaleImageQuad(
+                    corners, safe.getWidth() / (double) full.getWidth());
+                full.recycle();
+              }
+            }
+          } catch (Throwable t) {
+            Log.w(TAG, "load/detect failed", t);
+          }
+          final Bitmap display = safe;
+          final Point[] cornersFinal = corners;
+          View root = getView();
+          if (root == null) return;
+          root.post(() -> onLoaded(display, cornersFinal));
+        });
+  }
+
+  private void onLoaded(@Nullable Bitmap safe, @Nullable Point[] corners) {
+    if (!isAdded() || selectionView == null || safe == null) {
+      if (isAdded() && safe == null) failLoad();
+      return;
+    }
+    displayed = safe;
+    imageView.setImageBitmap(safe);
+    selectionView.setPreCroppedHint(false);
+    // Known corners (or the default quad when detection failed): the view must not detect again.
+    selectionView.setImageBitmapWithCorners(safe, corners);
+    validateButton.setEnabled(true);
+  }
+
+  private void validate() {
+    Bitmap bmp = displayed;
+    if (bmp == null || !isAdded()) return;
+    Point[] viewCorners = selectionView.getCorners();
+    Point[] img =
+        CoordinateTransformUtils.transformViewToImageCoordinates(viewCorners, bmp, imageView);
+    if (img == null || img.length != 4) {
+      UIUtils.showToast(requireContext(), R.string.batch_framing_failed, Toast.LENGTH_SHORT);
+      return;
+    }
+    BatchScanSettings settings = new BatchScanSettings(requireContext());
+    settings.setFixedCornersFromPixels(img, bmp.getWidth(), bmp.getHeight());
+    settings.setCropMode(BatchScanSettings.CropMode.FIXED);
+    finish(OUTCOME_SAVED);
+  }
+
+  /** Reports {@code outcome} to the batch screen and leaves. */
+  private void finish(String outcome) {
+    if (!isAdded()) return;
+    Bundle result = new Bundle();
+    result.putString(RESULT_OUTCOME, outcome);
+    getParentFragmentManager().setFragmentResult(RESULT_KEY, result);
+    close();
+  }
+
+  private void failLoad() {
+    UIUtils.showToast(requireContext(), R.string.batch_framing_load_failed, Toast.LENGTH_SHORT);
+    finish(OUTCOME_CANCEL);
+  }
+
+  private void close() {
+    if (isAdded()) NavHostFragment.findNavController(this).popBackStack();
+  }
+
+  @Override
+  public void onDestroyView() {
+    if (executor != null) executor.shutdown();
+    if (imageView != null) imageView.setImageDrawable(null);
+    if (selectionView != null) selectionView.setImageBitmap(null);
+    displayed = null;
+    imageView = null;
+    selectionView = null;
+    validateButton = null;
+    super.onDestroyView();
+  }
+
+  @Override
+  public void onDestroy() {
+    if (captureFile != null && !requireActivity().isChangingConfigurations()) {
+      //noinspection ResultOfMethodCallIgnored
+      captureFile.delete();
+    }
+    super.onDestroy();
+  }
+}

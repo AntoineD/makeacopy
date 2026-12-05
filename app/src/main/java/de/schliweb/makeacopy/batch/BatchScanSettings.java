@@ -11,6 +11,10 @@ package de.schliweb.makeacopy.batch;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import de.schliweb.makeacopy.settings.SettingsCatalog;
+import de.schliweb.makeacopy.utils.geom.Point;
 
 /** Settings of the voice batch scan mode (prefs file {@code voice_batch}). */
 public final class BatchScanSettings {
@@ -20,7 +24,7 @@ public final class BatchScanSettings {
     FIXED
   }
 
-  private static final String PREFS = "voice_batch";
+  private static final String PREFS = SettingsCatalog.PREFS_VOICE_BATCH;
   private static final String KEY_CROP_MODE = "crop_mode";
   private static final String KEY_FIXED_CORNERS = "fixed_corners";
   private static final String KEY_OCR = "ocr";
@@ -84,5 +88,36 @@ public final class BatchScanSettings {
       }
     }
     prefs.edit().putString(KEY_FIXED_CORNERS, sb.toString()).apply();
+  }
+
+  /** Stores corners given in pixels of a {@code w}x{@code h} image, normalized and clamped. */
+  public void setFixedCornersFromPixels(@NonNull Point[] corners, int w, int h) {
+    setFixedCorners(normalize(corners, w, h));
+  }
+
+  /** The fixed corners in pixels of a {@code w}x{@code h} image, or {@code null} if not set. */
+  @Nullable
+  public Point[] getFixedCornersPixels(int w, int h) {
+    double[][] norm = getFixedCorners();
+    return norm != null ? denormalize(norm, w, h) : null;
+  }
+
+  /** Pixels of a {@code w}x{@code h} image to normalized (0..1, clamped) {@code [4][2]}. */
+  @NonNull
+  public static double[][] normalize(@NonNull Point[] corners, int w, int h) {
+    double[][] n = new double[4][2];
+    for (int i = 0; i < 4; i++) {
+      n[i][0] = Math.max(0.0, Math.min(1.0, corners[i].x / w));
+      n[i][1] = Math.max(0.0, Math.min(1.0, corners[i].y / h));
+    }
+    return n;
+  }
+
+  /** Inverse of {@link #normalize}. */
+  @NonNull
+  public static Point[] denormalize(@NonNull double[][] norm, int w, int h) {
+    Point[] p = new Point[4];
+    for (int i = 0; i < 4; i++) p[i] = new Point(norm[i][0] * w, norm[i][1] * h);
+    return p;
   }
 }
