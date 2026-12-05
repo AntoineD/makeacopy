@@ -31,6 +31,15 @@ public final class VoiceCommandListener {
   private static final String MODEL_ASSET = "vosk-model-fr";
   private static final float SAMPLE_RATE = 16000f;
 
+  /** True if the Vosk model was bundled into this build (see scripts/download_vosk_model_fr.sh). */
+  public static boolean isModelBundled(Context context) {
+    try (java.io.InputStream in = context.getAssets().open(MODEL_ASSET + "/uuid")) {
+      return true;
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
   public interface Callback {
     /** The model is loaded and the microphone is being listened to. */
     void onListening();

@@ -32,4 +32,7 @@
     <string name="batch_inbox_current">Destination folder: %1$s</string>
     <string name="batch_inbox_none">No destination folder selected</string>
     <string name="batch_choose_inbox">Choose destination folder</string>
+    <string name="batch_last_replaced">Replaced: %1$s</string>
+    <string name="batch_last_failed_kept">Failed (%1$s) — previous page kept</string>
+    <string name="batch_model_missing">Voice model not included in this build</string>
 </resources>

@@ -32,7 +32,7 @@ public final class BatchScanStateMachine {
     CAPTURE,
     /** Delete the last scan. */
     UNDO,
-    /** Delete the last scan, then capture a new page. */
+    /** Capture a new page; the caller replaces the last scan once the new one is saved. */
     REDO,
     PAUSE,
     RESUME,

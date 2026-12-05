@@ -32,4 +32,7 @@
     <string name="batch_inbox_current">Dossier de destination : %1$s</string>
     <string name="batch_inbox_none">Aucun dossier de destination choisi</string>
     <string name="batch_choose_inbox">Choisir le dossier de destination</string>
+    <string name="batch_last_replaced">Remplacée : %1$s</string>
+    <string name="batch_last_failed_kept">Échec (%1$s) — page précédente conservée</string>
+    <string name="batch_model_missing">Modèle vocal absent de cette version</string>
 </resources>
