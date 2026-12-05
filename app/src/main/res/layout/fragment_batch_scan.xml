@@ -16,12 +16,36 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent"/>
 
+    <!-- Live document outline over the preview (same view as the camera screen) -->
+    <de.schliweb.makeacopy.ui.camera.CameraCornersOverlay
+            android:id="@+id/batch_corners_overlay"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:importantForAccessibility="no"
+            app:layout_constraintTop_toTopOf="@id/batch_view_finder"
+            app:layout_constraintBottom_toBottomOf="@id/batch_view_finder"
+            app:layout_constraintStart_toStartOf="@id/batch_view_finder"
+            app:layout_constraintEnd_toEndOf="@id/batch_view_finder"/>
+
     <de.schliweb.makeacopy.ui.batch.DetectionPreviewView
             android:id="@+id/batch_detection_preview"
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:background="#000000"
             android:visibility="gone"
+            android:importantForAccessibility="no"
+            app:layout_constraintTop_toTopOf="@id/batch_view_finder"
+            app:layout_constraintBottom_toBottomOf="@id/batch_view_finder"
+            app:layout_constraintStart_toStartOf="@id/batch_view_finder"
+            app:layout_constraintEnd_toEndOf="@id/batch_view_finder"/>
+
+    <!-- Tap-to-focus indicator overlay (same view as the camera screen) -->
+    <de.schliweb.makeacopy.ui.camera.FocusRingView
+            android:id="@+id/batch_focus_ring"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:clickable="false"
+            android:focusable="false"
             android:importantForAccessibility="no"
             app:layout_constraintTop_toTopOf="@id/batch_view_finder"
             app:layout_constraintBottom_toBottomOf="@id/batch_view_finder"

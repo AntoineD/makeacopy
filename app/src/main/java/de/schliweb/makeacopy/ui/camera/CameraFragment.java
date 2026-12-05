@@ -67,7 +67,6 @@ import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.ocr.OCRViewModel;
 import de.schliweb.makeacopy.ui.options.OptionsDialogFragment;
 import de.schliweb.makeacopy.utils.image.ImageOps;
-import de.schliweb.makeacopy.utils.image.raster.Nv21;
 import de.schliweb.makeacopy.utils.infra.FeatureFlags;
 import de.schliweb.makeacopy.utils.infra.IncomingUriPolicy;
 import de.schliweb.makeacopy.utils.infra.LogSafe;
@@ -130,28 +129,19 @@ public class CameraFragment extends Fragment implements SensorEventListener {
   // AF uses a small region so focus really locks on the tapped spot; AE uses a larger
   // region for stable document exposure. AWB is intentionally not metered to avoid
   // white-balance jumps on paper.
-  private static final float TAP_TO_FOCUS_AF_POINT_SIZE = 0.07f;
-  private static final float TAP_TO_FOCUS_AE_POINT_SIZE = 0.25f;
+  // Also used by BatchScanFragment (voice batch mode)
+  public static final float TAP_TO_FOCUS_AF_POINT_SIZE = 0.07f;
+  // Also used by BatchScanFragment (voice batch mode)
+  public static final float TAP_TO_FOCUS_AE_POINT_SIZE = 0.25f;
 
   // Live corner detection: cache detector instance to make DocQuad caching/throttle effective.
   // Important: we must NOT instantiate any DocQuad/ORT objects when the prod flag is OFF.
   private volatile de.schliweb.makeacopy.ml.corners.CornerDetector cachedLiveCornerDetector = null;
   private volatile boolean cachedLiveCornerDetectorFlag = false;
 
-  // Live-analysis allocation guardrails (avoid per-frame large allocations on analyzer thread)
-  // ThreadLocal because CameraX analyzer runs on a dedicated background thread.
-  @SuppressWarnings("ThreadLocalUsage") // intentional: reuse buffers on CameraX analyzer thread
-  private final ThreadLocal<byte[]> nv21ReuseBuffer = new ThreadLocal<>();
-
   // Light sensor constants
   private static final float LOW_LIGHT_THRESHOLD = 10.0f; // lux
   private static final long MIN_TIME_BETWEEN_PROMPTS = 60000; // ms
-  // Tuning: minimum number of valid frames before overlay appears; tolerated gap before hiding
-  // again
-  private static final int OVERLAY_SHOW_AFTER_VALID = 2; // at least 2 consecutive valid frames
-  private static final int OVERLAY_HIDE_AFTER_INVALID =
-      3; // hide only after 3 consecutive invalid frames
-  private static final float CORNER_EMA_ALPHA = 0.25f; // higher = more reactive (0..1)
   private static final double SCORE_EMA_ALPHA = 0.25; // same as above, for score
   // Threshold for the live score below which an explicit "No document detected" hint is announced
   // (A11y).
@@ -2058,7 +2048,8 @@ public class CameraFragment extends Fragment implements SensorEventListener {
    * telephoto lens closer than its minimum focus distance), so waiting more only delays the shot.
    * The previous 2 s window made every manual-focus capture take two extra seconds.
    */
-  static final long PRE_CAPTURE_AF_TIMEOUT_MS = 1000L;
+  // Also used by BatchScanFragment (voice batch mode)
+  public static final long PRE_CAPTURE_AF_TIMEOUT_MS = 1000L;
 
   /**
    * Builds the pre-capture 3A action. With manual focus active the AF flag is left out: the lens
@@ -2069,8 +2060,9 @@ public class CameraFragment extends Fragment implements SensorEventListener {
    * @param manualFocusActive whether the manual focus slider currently fixes the lens position
    * @return the action to pass to {@code CameraControl.startFocusAndMetering}
    */
+  // Also used by BatchScanFragment (voice batch mode)
   @androidx.annotation.VisibleForTesting
-  static FocusMeteringAction buildPreCaptureMeteringAction(
+  public static FocusMeteringAction buildPreCaptureMeteringAction(
       MeteringPoint center, boolean manualFocusActive) {
     int flags = FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB;
     if (!manualFocusActive) flags |= FocusMeteringAction.FLAG_AF;
@@ -3214,7 +3206,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
       if ((!wantCorners && !wantFocusQuality) || binding == null || !isAdded()) return;
 
       long now = System.currentTimeMillis();
-      if (now - lastAnalysisTs < 180) return; // ~5–6 FPS
+      if (now - lastAnalysisTs < LiveFrameMapper.LIVE_ANALYSIS_INTERVAL_MS) return; // ~5–6 FPS
       lastAnalysisTs = now;
 
       // Convert to small upright bitmap (to reduce CPU)
@@ -3225,7 +3217,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
       // sides of the phone as currently held.
       int imgRotDeg = image.getImageInfo().getRotationDegrees();
       bmp =
-          yuvToBitmapUprightSmall(
+          LiveFrameMapper.yuvToBitmapUprightSmall(
               image,
               ImageOps.DETECTION_MAX_EDGE); // use central constant for consistent corner detection
       if (BuildConfig.DEBUG) {
@@ -3258,7 +3250,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
       // a common ViewPort with Preview/Capture) only displays the cropped field of view. Compute
       // that crop region in upright-bitmap space so the overlay lines up with what is shown.
       final android.graphics.RectF analysisCropUpright =
-          computeUprightCropRect(image, ImageOps.DETECTION_MAX_EDGE, bmpW, bmpH);
+          LiveFrameMapper.computeUprightCropRect(image, ImageOps.DETECTION_MAX_EDGE, bmpW, bmpH);
       android.graphics.PointF[] viewPts =
           hasValid ? mapToOverlayPoints(pts, bmpW, bmpH, analysisCropUpright) : null;
 
@@ -3550,8 +3542,12 @@ public class CameraFragment extends Fragment implements SensorEventListener {
     // Apply EMA to each coordinate
     for (int i = 0; i < 4; i++) {
       android.graphics.PointF f = lastFilteredCorners[i];
-      f.x = CORNER_EMA_ALPHA * viewPts[i].x + (1f - CORNER_EMA_ALPHA) * f.x;
-      f.y = CORNER_EMA_ALPHA * viewPts[i].y + (1f - CORNER_EMA_ALPHA) * f.y;
+      f.x =
+          LiveFrameMapper.CORNER_EMA_ALPHA * viewPts[i].x
+              + (1f - LiveFrameMapper.CORNER_EMA_ALPHA) * f.x;
+      f.y =
+          LiveFrameMapper.CORNER_EMA_ALPHA * viewPts[i].y
+              + (1f - LiveFrameMapper.CORNER_EMA_ALPHA) * f.y;
     }
   }
 
@@ -3563,11 +3559,11 @@ public class CameraFragment extends Fragment implements SensorEventListener {
       return;
     }
     boolean shouldShow =
-        (consecutiveValidFrames >= OVERLAY_SHOW_AFTER_VALID)
+        (consecutiveValidFrames >= LiveFrameMapper.OVERLAY_SHOW_AFTER_VALID)
             || binding.cornerOverlay.getVisibility() == View.VISIBLE;
     if (hasValid && lastFilteredCorners != null && shouldShow) {
       binding.cornerOverlay.setCorners(lastFilteredCorners);
-    } else if (consecutiveInvalidFrames >= OVERLAY_HIDE_AFTER_INVALID) {
+    } else if (consecutiveInvalidFrames >= LiveFrameMapper.OVERLAY_HIDE_AFTER_INVALID) {
       // Only hide after enough consecutive invalid frames
       binding.cornerOverlay.setCorners(null);
       lastFilteredCorners = null;
@@ -3744,123 +3740,14 @@ public class CameraFragment extends Fragment implements SensorEventListener {
     requireActivity().runOnUiThread(r);
   }
 
-  /**
-   * Maps detected corner points from the upright analysis-bitmap coordinate space to overlay
-   * coordinates on top of the {@link PreviewView} (which uses {@code FIT_CENTER}).
-   *
-   * <p>The detection bitmap is produced from the full analysis buffer, but — now that all use cases
-   * share a common {@link ViewPort} — the preview only renders the cropped field of view. When a
-   * {@code cropRect} (already expressed in upright-bitmap space) is supplied, the FIT_CENTER
-   * scaling is computed against that visible region instead of the whole bitmap, so the overlay
-   * stays aligned with the preview on devices whose analysis crop is a true subset of the buffer.
-   * When {@code cropRect} is {@code null}, the full bitmap is used (previous behaviour).
-   *
-   * @param src the detected corner points in upright-bitmap coordinates
-   * @param bmpW width of the upright analysis bitmap
-   * @param bmpH height of the upright analysis bitmap
-   * @param cropRect the visible (preview) region in upright-bitmap space, or {@code null}
-   * @return mapped overlay points, or {@code null} if the view/bitmap is not measurable yet
-   */
   private android.graphics.PointF[] mapToOverlayPoints(
       de.schliweb.makeacopy.utils.geom.Point[] src,
       int bmpW,
       int bmpH,
       @Nullable android.graphics.RectF cropRect) {
     if (binding == null) return null;
-    int vw = binding.viewFinder.getWidth();
-    int vh = binding.viewFinder.getHeight();
-    if (vw <= 0 || vh <= 0 || bmpW <= 0 || bmpH <= 0) return null;
-
-    // Visible region in upright-bitmap space: the preview crop when available, else the full
-    // bitmap.
-    float regionLeft = 0f;
-    float regionTop = 0f;
-    float regionW = bmpW;
-    float regionH = bmpH;
-    if (cropRect != null && cropRect.width() > 0 && cropRect.height() > 0) {
-      regionLeft = cropRect.left;
-      regionTop = cropRect.top;
-      regionW = cropRect.width();
-      regionH = cropRect.height();
-    }
-
-    float sx = vw / regionW;
-    float sy = vh / regionH;
-    float scale = Math.min(sx, sy);
-    float contentW = regionW * scale;
-    float contentH = regionH * scale;
-    float offX = (vw - contentW) * 0.5f;
-    float offY = (vh - contentH) * 0.5f;
-    android.graphics.PointF[] out = new android.graphics.PointF[4];
-    for (int i = 0; i < 4; i++) {
-      float x = (float) src[i].x;
-      float y = (float) src[i].y;
-      out[i] =
-          new android.graphics.PointF(
-              offX + (x - regionLeft) * scale, offY + (y - regionTop) * scale);
-    }
-    return out;
-  }
-
-  /**
-   * Computes the visible preview crop region in the upright analysis-bitmap coordinate space.
-   *
-   * <p>The analysis bitmap is built from the full {@link ImageProxy} buffer (then downscaled and
-   * rotated to be upright), whereas the {@link PreviewView} — sharing a common {@link ViewPort} —
-   * only shows {@link ImageProxy#getCropRect()}. This helper applies the same downscale and 90°
-   * rotation transforms to that crop rectangle so it lines up with the detected corner coordinates.
-   *
-   * @param image the analysis frame
-   * @param maxSize the detection max edge used by {@link #yuvToBitmapUprightSmall}
-   * @param bmpW width of the resulting upright bitmap
-   * @param bmpH height of the resulting upright bitmap
-   * @return the crop region in upright-bitmap space, or {@code null} when the crop covers the whole
-   *     buffer (no adjustment needed) or cannot be determined
-   */
-  @Nullable
-  private android.graphics.RectF computeUprightCropRect(
-      @NonNull ImageProxy image, int maxSize, int bmpW, int bmpH) {
-    android.graphics.Rect crop = image.getCropRect();
-    int w = image.getWidth();
-    int h = image.getHeight();
-    if (crop == null || w <= 0 || h <= 0) return null;
-    // Full-buffer crop → preview shows the whole bitmap, keep previous (full-bitmap) mapping.
-    if (crop.left <= 0 && crop.top <= 0 && crop.right >= w && crop.bottom >= h) return null;
-
-    // Resized (pre-rotation) bitmap dimensions, as Nv21.toUprightArgb scales.
-    int[] resized = Nv21.uprightSize(w, h, 0, maxSize);
-    int rw = resized[0];
-    int rh = resized[1];
-    float sx = rw / (float) w;
-    float sy = rh / (float) h;
-    float cl = crop.left * sx;
-    float ct = crop.top * sy;
-    float cr = crop.right * sx;
-    float cb = crop.bottom * sy;
-
-    int rot = ((image.getImageInfo().getRotationDegrees() % 360) + 360) % 360;
-    android.graphics.RectF out;
-    switch (rot) {
-      case 90: // ROTATE_90_CLOCKWISE: upright dims = (rh, rw)
-        out = new android.graphics.RectF(rh - cb, cl, rh - ct, cr);
-        break;
-      case 180:
-        out = new android.graphics.RectF(rw - cr, rh - cb, rw - cl, rh - ct);
-        break;
-      case 270: // ROTATE_90_COUNTERCLOCKWISE: upright dims = (rh, rw)
-        out = new android.graphics.RectF(ct, rw - cr, cb, rw - cl);
-        break;
-      default:
-        out = new android.graphics.RectF(cl, ct, cr, cb);
-        break;
-    }
-    // Clamp to the actual upright bitmap bounds to guard against rounding.
-    out.left = Math.max(0f, Math.min(out.left, bmpW));
-    out.top = Math.max(0f, Math.min(out.top, bmpH));
-    out.right = Math.max(0f, Math.min(out.right, bmpW));
-    out.bottom = Math.max(0f, Math.min(out.bottom, bmpH));
-    if (out.width() <= 0 || out.height() <= 0) return null;
-    return out;
+    return LiveFrameMapper.mapToOverlayPoints(
+        src, binding.viewFinder.getWidth(), binding.viewFinder.getHeight(), bmpW, bmpH, cropRect);
   }
 
   private boolean isLowLightPromptEnabled() {
@@ -3928,85 +3815,6 @@ public class CameraFragment extends Fragment implements SensorEventListener {
           root.setContentDescription(text);
           A11yUtils.announce(root, text);
         });
-  }
-
-  /**
-   * The frame as a small upright ARGB_8888 bitmap (long side at most {@code maxSize}), converted
-   * from NV21 in one pass without a JPEG round trip.
-   */
-  private Bitmap yuvToBitmapUprightSmall(@NonNull ImageProxy image, int maxSize) {
-    try {
-      byte[] nv21 = toNv21(image);
-      if (nv21 == null) return null;
-      int w = image.getWidth();
-      int h = image.getHeight();
-      int rot = image.getImageInfo().getRotationDegrees();
-      int[] size = Nv21.uprightSize(w, h, rot, maxSize);
-      int[] argb = Nv21.toUprightArgb(nv21, w, h, rot, maxSize);
-      return Bitmap.createBitmap(argb, size[0], size[1], Bitmap.Config.ARGB_8888);
-    } catch (Exception e) {
-      Log.w(TAG, "yuvToBitmapUprightSmall failed: " + e.getMessage(), e);
-      return null;
-    }
-  }
-
-  private byte[] toNv21(@NonNull ImageProxy image) {
-    ImageProxy.PlaneProxy[] planes = image.getPlanes();
-    int width = image.getWidth();
-    int height = image.getHeight();
-    int needed = width * height * 3 / 2;
-    byte[] out = nv21ReuseBuffer.get();
-    if (out == null || out.length < needed) {
-      out = new byte[needed];
-      nv21ReuseBuffer.set(out);
-    }
-    int offset = 0;
-
-    // ----- Y -----
-    java.nio.ByteBuffer yBuf = planes[0].getBuffer();
-    int yRowStride = planes[0].getRowStride();
-    int yPixStride = planes[0].getPixelStride();
-
-    if (yPixStride == 1 && yRowStride == width) {
-      // Fast path: tightly packed
-      yBuf.rewind();
-      yBuf.get(out, 0, width * height);
-      offset = width * height;
-    } else {
-      // General path
-      for (int row = 0; row < height; row++) {
-        int yPos = row * yRowStride;
-        for (int col = 0; col < width; col++) {
-          out[offset++] = yBuf.get(yPos + col * yPixStride);
-        }
-      }
-    }
-
-    // ----- UV → NV21 (VU interleaved) -----
-    java.nio.ByteBuffer uBuf = planes[1].getBuffer();
-    java.nio.ByteBuffer vBuf = planes[2].getBuffer();
-    int uRowStride = planes[1].getRowStride();
-    int uPixStride = planes[1].getPixelStride();
-    int vRowStride = planes[2].getRowStride();
-    int vPixStride = planes[2].getPixelStride();
-
-    int chromaHeight = height / 2;
-    int chromaWidth = width / 2;
-
-    // There is no guaranteed tight-pack for UV, so we stay on the safe per-pixel path
-    for (int row = 0; row < chromaHeight; row++) {
-      int uRowStart = row * uRowStride;
-      int vRowStart = row * vRowStride;
-      for (int col = 0; col < chromaWidth; col++) {
-        int uIndex = uRowStart + col * uPixStride;
-        int vIndex = vRowStart + col * vPixStride;
-        byte u = uBuf.get(uIndex);
-        byte v = vBuf.get(vIndex);
-        out[offset++] = v; // NV21 = V then U
-        out[offset++] = u;
-      }
-    }
-    return out;
   }
 
   // Tiered binding (runtime-based escalation instead of vendor checks)
