@@ -16,6 +16,18 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent"/>
 
+    <de.schliweb.makeacopy.ui.batch.DetectionPreviewView
+            android:id="@+id/batch_detection_preview"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:background="#000000"
+            android:visibility="gone"
+            android:importantForAccessibility="no"
+            app:layout_constraintTop_toTopOf="@id/batch_view_finder"
+            app:layout_constraintBottom_toBottomOf="@id/batch_view_finder"
+            app:layout_constraintStart_toStartOf="@id/batch_view_finder"
+            app:layout_constraintEnd_toEndOf="@id/batch_view_finder"/>
+
     <LinearLayout
             android:id="@+id/batch_status_panel"
             android:layout_width="0dp"

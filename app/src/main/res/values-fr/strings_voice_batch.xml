@@ -35,4 +35,11 @@
     <string name="batch_last_replaced">Remplacée : %1$s</string>
     <string name="batch_last_failed_kept">Échec (%1$s) — page précédente conservée</string>
     <string name="batch_model_missing">Modèle vocal absent de cette version</string>
+    <string name="batch_framing_title">Ajuster le cadrage</string>
+    <string name="batch_framing_hint">Déplacez les coins sur les bords de la page, puis validez</string>
+    <string name="batch_framing_validate">Valider</string>
+    <string name="batch_framing_retake">Reprendre</string>
+    <string name="batch_framing_load_failed">Impossible de charger la page capturée</string>
+    <string name="batch_preview_fixed">Cadrage fixe</string>
+    <string name="batch_preview_fallback">Cadrage précédent (aucune détection)</string>
 </resources>

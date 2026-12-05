@@ -47,6 +47,11 @@ public final class ImageOps {
    */
   public static final int DETECTION_MAX_EDGE = 720;
 
+  /** Scale (at most 1) bringing a {@code w}x{@code h} image down to {@link #DETECTION_MAX_EDGE}. */
+  public static float detectionScale(int w, int h) {
+    return Math.min(1f, DETECTION_MAX_EDGE / (float) Math.max(w, h));
+  }
+
   /** Longest edge the dewarp edge-profile estimate works on; it only needs the page outline. */
   private static final int DEWARP_ESTIMATE_MAX_EDGE = 1600;
 

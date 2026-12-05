@@ -35,6 +35,9 @@ public final class SettingsCatalog {
   public static final String PREFS_CLEANUP = "cache_cleanup_prefs";
   public static final String PREFS_LANGUAGE = "app_language";
 
+  /** Settings of the voice batch scan mode. */
+  public static final String PREFS_VOICE_BATCH = "voice_batch";
+
   /** Picked folders and files; excluded from backups, see ExportPrefsHelper.PREFS_LOCATIONS. */
   public static final String PREFS_LOCATIONS = "export_locations";
 
@@ -123,7 +126,12 @@ public final class SettingsCatalog {
           // App
           bool("accessibility_mode", false, Group.APP),
           bool("protect_screen_content", false, Group.APP),
-          new Setting(PREFS_LANGUAGE, "tag", Type.STRING, "", Group.APP)); // "" = system default
+          new Setting(PREFS_LANGUAGE, "tag", Type.STRING, "", Group.APP), // "" = system default
+          // voice batch scan mode
+          new Setting(PREFS_VOICE_BATCH, "crop_mode", Type.STRING, "AUTO", Group.SCAN),
+          new Setting(PREFS_VOICE_BATCH, "fixed_corners", Type.STRING, null, Group.SCAN),
+          new Setting(PREFS_VOICE_BATCH, "ocr", Type.BOOLEAN, false, Group.SCAN),
+          new Setting(PREFS_VOICE_BATCH, "jpeg", Type.BOOLEAN, false, Group.SCAN));
 
   /**
    * Keys that live in the same preference files but are runtime state or legacy values, not

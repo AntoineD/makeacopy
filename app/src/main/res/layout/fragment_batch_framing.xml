@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout
+        xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:app="http://schemas.android.com/apk/res-auto"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+    <TextView
+            android:id="@+id/framing_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_margin="8dp"
+            android:text="@string/batch_framing_hint"
+            android:textAlignment="center"
+            android:textSize="18sp"
+            app:layout_constraintTop_toTopOf="parent"/>
+
+    <ImageView
+            android:id="@+id/framing_image"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="8dp"
+            android:contentDescription="@string/image_to_crop"
+            android:scaleType="fitCenter"
+            app:layout_constraintTop_toBottomOf="@id/framing_hint"
+            app:layout_constraintBottom_toTopOf="@id/framing_buttons"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"/>
+
+    <de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView
+            android:id="@+id/framing_selection"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            app:layout_constraintTop_toTopOf="@id/framing_image"
+            app:layout_constraintBottom_toBottomOf="@id/framing_image"
+            app:layout_constraintStart_toStartOf="@id/framing_image"
+            app:layout_constraintEnd_toEndOf="@id/framing_image"/>
+
+    <LinearLayout
+            android:id="@+id/framing_buttons"
+            style="@style/Widget.MakeACopy.BottomBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent">
+
+        <Button
+                android:id="@+id/framing_cancel"
+                style="@style/Widget.MakeACopy.Button.Tonal"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginEnd="8dp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/cancel"/>
+
+        <Button
+                android:id="@+id/framing_retake"
+                style="@style/Widget.MakeACopy.Button.Tonal"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginEnd="8dp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/batch_framing_retake"/>
+
+        <Button
+                android:id="@+id/framing_validate"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/batch_framing_validate"/>
+    </LinearLayout>
+</androidx.constraintlayout.widget.ConstraintLayout>
