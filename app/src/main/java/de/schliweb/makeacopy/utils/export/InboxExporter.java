@@ -15,6 +15,9 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.documentfile.provider.DocumentFile;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Utility for exporting files into the configured Inbox directory using the Storage Access
@@ -94,6 +97,55 @@ public final class InboxExporter {
     }
     // Extremely unlikely fallback: use timestamp
     return baseName + "_" + System.currentTimeMillis() + extension;
+  }
+
+  /**
+   * Chooses one base name for a numbered series {@code <base>_001<ext>} … {@code <base>_NNN<ext>}:
+   * the first of {@code base}, {@code base_2}, {@code base_3}… for which none of the series files
+   * exists, so that a series is never mixed with the files of an earlier one.
+   *
+   * @param existing file names present in the directory
+   * @param pages number of files of the series
+   * @param extension with the dot, e.g. {@code ".jpg"}
+   */
+  @NonNull
+  public static String chooseSeriesBase(
+      @NonNull Set<String> existing, @NonNull String base, int pages, @NonNull String extension) {
+    for (int i = 1; i < 10000; i++) {
+      String candidate = i == 1 ? base : base + "_" + i;
+      boolean free = true;
+      for (int p = 1; p <= pages && free; p++) {
+        free = !existing.contains(String.format(Locale.ROOT, "%s_%03d%s", candidate, p, extension));
+      }
+      if (free) return candidate;
+    }
+    return base + "_" + System.currentTimeMillis();
+  }
+
+  /**
+   * Like {@link #chooseSeriesBase(Set, String, int, String)} against the current content of the
+   * inbox directory (listed once). On any failure the plain {@code base} is returned.
+   */
+  @NonNull
+  public static String chooseSeriesBaseInInbox(
+      @NonNull Context context,
+      @NonNull Uri treeUri,
+      @NonNull String base,
+      int pages,
+      @NonNull String extension) {
+    try {
+      DocumentFile dir = DocumentFile.fromTreeUri(context, treeUri);
+      if (dir == null) return base;
+      Set<String> names = new HashSet<>();
+      for (DocumentFile f : dir.listFiles()) {
+        String n = f.getName();
+        if (n != null) names.add(n);
+      }
+      return chooseSeriesBase(names, base, pages, extension);
+    } catch (Exception e) {
+      Log.w(TAG, "Cannot list inbox directory", e);
+      return base;
+    }
   }
 
   /**

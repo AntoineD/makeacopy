@@ -79,6 +79,47 @@
                     android:text="@string/batch_format_jpeg"/>
         </RadioGroup>
 
+        <LinearLayout
+                android:id="@+id/batch_jpeg_multipage_group"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+            <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/batch_jpeg_multipage"
+                    android:textStyle="bold"/>
+
+            <RadioGroup
+                    android:id="@+id/batch_rg_jpeg_multipage"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                <RadioButton
+                        android:id="@+id/batch_rb_multi_numbered"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/batch_jpeg_multipage_numbered"/>
+
+                <RadioButton
+                        android:id="@+id/batch_rb_multi_zip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/batch_jpeg_multipage_zip"/>
+
+                <RadioButton
+                        android:id="@+id/batch_rb_multi_pdf"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/batch_format_pdf"/>
+            </RadioGroup>
+        </LinearLayout>
+
         <TextView
                 android:id="@+id/batch_inbox_label"
                 android:layout_width="match_parent"

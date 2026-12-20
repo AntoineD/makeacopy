@@ -71,6 +71,9 @@ import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.common.util.concurrent.ListenableFuture;
 import dagger.hilt.android.AndroidEntryPoint;
 import de.schliweb.makeacopy.R;
+import de.schliweb.makeacopy.batch.BatchDocumentStack;
+import de.schliweb.makeacopy.batch.BatchDocumentStack.Kind;
+import de.schliweb.makeacopy.batch.BatchDocumentStack.Request;
 import de.schliweb.makeacopy.batch.BatchFeedback;
 import de.schliweb.makeacopy.batch.BatchScanPipeline;
 import de.schliweb.makeacopy.batch.BatchScanSettings;
@@ -89,8 +92,6 @@ import de.schliweb.makeacopy.voice.VoiceCommand;
 import de.schliweb.makeacopy.voice.VoiceCommandListener;
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -98,9 +99,10 @@ import java.util.function.Consumer;
 import javax.inject.Inject;
 
 /**
- * Voice batch scan: phone on a stand, the user swaps the page and says "scan". Each page becomes
- * one separate file in the inbox folder. Capture is exclusive; processing runs on a single-thread
- * queue so the next page can be placed meanwhile.
+ * Voice batch scan: phone on a stand, the user swaps the page and says "scan" (new document) or
+ * "suite" (next page of the same document). A document is written to the inbox folder once it is
+ * closed (next "scan" saved, or leaving the screen); see {@link BatchDocumentStack}. Capture is
+ * exclusive; processing runs on a single-thread queue so the next page can be placed meanwhile.
  */
 @AndroidEntryPoint
 public class BatchScanFragment extends Fragment implements VoiceCommandListener.Callback {
@@ -123,7 +125,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private final Handler main = new Handler(Looper.getMainLooper());
   private final BatchScanStateMachine sm = new BatchScanStateMachine();
   // Fragment lifetime: queued pages keep draining (in order) while the view is rebuilt.
-  private final Deque<BatchScanPipeline.Result> results = new ArrayDeque<>(); // executor thread
+  private final BatchDocumentStack<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> docs =
+      new BatchDocumentStack<>(); // executor thread only
   private ExecutorService executor;
 
   private Context appCtx;
@@ -141,7 +144,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private boolean previewShown; // main thread
   private int tapToFocusRequestId; // main thread; ignores superseded focus results
   private boolean cameraBindRequested; // main thread; one bind per view lifetime
-  private boolean lastAttemptSaved; // executor thread only
   // main thread; framing retake etc. waiting for the camera, run once after a successful bind
   @Nullable private Runnable onCameraReady;
 
@@ -158,7 +160,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
    */
   @Nullable private String statusOverride;
 
-  private int savedPages;
+  // main thread; documentNumber is 0 if there is no document
+  private BatchDocumentStack.Counts counts = new BatchDocumentStack.Counts(0, 0, 0);
   private String lastMessage = "";
 
   private PreviewView previewView;
@@ -167,6 +170,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private TextView pagesView;
   private TextView lastView;
   private Button scanButton;
+  private Button nextPageButton;
   @Nullable private DetectionPreviewView detectionPreview;
   @Nullable private AlertDialog settingsDialog;
   private final Runnable hideDetectionPreview =
@@ -255,12 +259,14 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     pagesView = view.findViewById(R.id.batch_pages);
     lastView = view.findViewById(R.id.batch_last);
     scanButton = view.findViewById(R.id.batch_button_scan);
+    nextPageButton = view.findViewById(R.id.batch_button_next_page);
     detectionPreview = view.findViewById(R.id.batch_detection_preview);
 
     voice = new VoiceCommandListener(requireContext(), this);
     feedback = new BatchFeedback(voice::pause);
 
     scanButton.setOnClickListener(v -> handleCommand(VoiceCommand.SCAN));
+    nextPageButton.setOnClickListener(v -> handleCommand(VoiceCommand.SUITE));
     view.findViewById(R.id.batch_button_done).setOnClickListener(v -> exit());
     view.findViewById(R.id.batch_button_settings).setOnClickListener(v -> showSettings());
 
@@ -323,6 +329,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     pagesView = null;
     lastView = null;
     scanButton = null;
+    nextPageButton = null;
     super.onDestroyView();
   }
 
@@ -330,7 +337,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   public void onDestroy() {
     main.removeCallbacksAndMessages(null);
     pipeline.setDetectionListener(null);
-    executor.execute(pipeline::close); // after the already queued pages
+    // After the already queued pages; the open document is closed and exported before the
+    // pipeline (and its OCR engine) goes away. Not on pause: the user may come back.
+    executor.execute(this::closeAndExportOpenDocument);
+    executor.execute(pipeline::close);
     executor.shutdown();
     super.onDestroy();
   }
@@ -760,15 +770,18 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     file.delete();
   }
 
-  private void failCapture(@Nullable String msg, boolean replacePrevious) {
+  private void failCapture(@Nullable String msg, Request request) {
     sm.onCaptureFinished();
-    // A failed capture breaks the "refais" chain; the flag is owned by the executor thread.
-    if (isExecutorAlive()) executor.execute(() -> lastAttemptSaved = false);
+    // A failed capture is a failed attempt of the planned kind; the stack is owned by the
+    // executor thread.
+    if (isExecutorAlive()) executor.execute(() -> docs.fail(docs.plan(request)));
     if (!isViewAlive()) return;
     if (feedback != null) feedback.error();
     setLast(
         getString(
-            replacePrevious ? R.string.batch_last_failed_kept : R.string.batch_last_failed,
+            request == Request.REFAIS
+                ? R.string.batch_last_failed_kept
+                : R.string.batch_last_failed,
             reasonOrUnknown(msg)));
     updateUi();
   }
@@ -829,7 +842,9 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   }
 
   private void handleCommand(VoiceCommand command) {
-    if ((command == VoiceCommand.SCAN || command == VoiceCommand.REFAIS)
+    if ((command == VoiceCommand.SCAN
+            || command == VoiceCommand.SUITE
+            || command == VoiceCommand.REFAIS)
         && !BatchScanPipeline.isInboxReady(requireContext())) {
       feedback.error();
       setStatus(getString(R.string.batch_need_inbox));
@@ -839,14 +854,18 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     if (action != BatchScanStateMachine.Action.NONE) feedback.understood();
     switch (action) {
       case CAPTURE:
-        capture(file -> enqueueProcessing(file, false), msg -> failCapture(msg, false));
+        captureFor(Request.SCAN);
+        break;
+      case APPEND:
+        captureFor(Request.SUITE);
         break;
       case UNDO:
         enqueueUndo();
         break;
       case REDO:
-        // The previous page is only replaced once the new one is saved.
-        capture(file -> enqueueProcessing(file, true), msg -> failCapture(msg, true));
+        // What "refais" means depends on the last attempt (see BatchDocumentStack#plan); a page to
+        // replace is only deleted once the new one is saved.
+        captureFor(Request.REFAIS);
         break;
       case EXIT:
         exit();
@@ -857,6 +876,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     updateUi();
   }
 
+  private void captureFor(Request request) {
+    capture(file -> enqueueProcessing(file, request), msg -> failCapture(msg, request));
+  }
+
   private void exit() {
     if (!isAdded()) return;
     NavHostFragment.findNavController(this).popBackStack();
@@ -864,7 +887,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   // ---- processing (single executor thread) ----
 
-  private void enqueueProcessing(File file, boolean replacePrevious) {
+  private void enqueueProcessing(File file, Request request) {
     sm.onProcessingStarted();
     updateUi();
     if (!isExecutorAlive()) {
@@ -878,28 +901,32 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           if (Log.isLoggable(TIMING_TAG, Log.INFO)) {
             Log.i(TIMING_TAG, "queue wait ms: " + (SystemClock.elapsedRealtime() - tEnqueued));
           }
+          // Single-threaded, ordered executor: every earlier attempt has already been recorded
+          // when the request is resolved here.
+          final Kind kind = docs.plan(request);
+          final boolean replace = kind == Kind.REPLACE;
           String msg;
           boolean ok = false;
-          // Only replace when the last attempt was actually saved; otherwise the top of the stack
-          // is an older page the user did not ask to redo (failed attempt or "annule").
-          final boolean replace = replacePrevious && lastAttemptSaved;
           try {
-            BatchScanPipeline.Result r = pipeline.process(file);
-            if (replace) {
-              // Single-threaded, ordered executor: a previous page still being processed when
-              // "refais" was said has already been pushed by the time this task reaches here.
-              BatchScanPipeline.Result prev = results.poll();
-              if (prev != null) pipeline.undo(prev); // best-effort, failures logged in undo
-            }
-            results.push(r);
-            lastAttemptSaved = true;
-            msg =
+            BatchScanPipeline.Page page = pipeline.processPage(file);
+            BatchDocumentStack.Commit<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> c =
+                docs.commit(kind, page);
+            // pages of a document of two or more pages no longer need their in-memory bitmap
+            for (BatchScanPipeline.Page p : c.demoted()) p.releaseBitmap();
+            // best-effort, failures logged in undoPage
+            if (c.replaced() != null) pipeline.undoPage(c.replaced());
+            // The previous document is complete: write it now
+            // (and retry earlier closed documents whose export failed)
+            ExportOutcome out = c.closed() != null ? exportPending() : null;
+            String exported = out != null ? out.message() : null;
+            String saved =
                 appCtx.getString(
-                    replace ? R.string.batch_last_replaced : R.string.batch_last_saved,
-                    displayName(r.exportUri()));
-            ok = true;
+                    replace ? R.string.batch_page_replaced : R.string.batch_page_saved,
+                    c.pageNumber());
+            msg = exported != null ? exported + "\n" + saved : saved;
+            ok = out == null || out.allOk();
           } catch (BatchScanPipeline.PipelineException e) {
-            lastAttemptSaved = false;
+            docs.fail(kind);
             msg =
                 switch (e.reason) {
                   case NO_DOCUMENT -> failedMsg(
@@ -910,11 +937,66 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                 };
           } catch (Throwable t) {
             Log.w(TAG, "Processing failed", t);
-            lastAttemptSaved = false;
+            docs.fail(kind);
             msg = failedMsg(replace, reasonOrUnknown(t.getMessage()));
           }
-          postResult(ok, msg);
+          postState(msg, true, ok);
         });
+  }
+
+  /**
+   * Exports a closed document and records its handle (executor thread).
+   *
+   * @return the message to show: the export result, or the error (pages stay in the registry)
+   */
+  private String exportDocument(
+      BatchDocumentStack.Document<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> doc) {
+    try {
+      BatchScanPipeline.ExportHandle h = pipeline.exportDocument(doc.pages());
+      doc.setHandle(h);
+      return h.pageCount() == 1
+          ? appCtx.getString(R.string.batch_last_saved, h.displayName())
+          : appCtx.getString(R.string.batch_exported, h.displayName(), h.pageCount());
+    } catch (Throwable t) {
+      Log.w(TAG, "Document export failed", t);
+      return appCtx.getString(R.string.batch_export_failed, reasonOrUnknown(t.getMessage()));
+    }
+  }
+
+  /**
+   * @param message export results, one line per document ({@code null} if there was none)
+   * @param allOk every attempted export succeeded
+   */
+  private record ExportOutcome(@Nullable String message, boolean allOk) {}
+
+  /**
+   * One export attempt for each closed document still without handle, oldest first (executor
+   * thread). A failure stays pending for the next close event.
+   */
+  private ExportOutcome exportPending() {
+    StringBuilder sb = new StringBuilder();
+    boolean allOk = true;
+    for (BatchDocumentStack.Document<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> d :
+        docs.pendingExports()) {
+      String m = exportDocument(d);
+      if (d.handle() == null) allOk = false;
+      if (sb.length() > 0) sb.append('\n');
+      sb.append(m);
+    }
+    return new ExportOutcome(sb.length() == 0 ? null : sb.toString(), allOk);
+  }
+
+  /**
+   * Closes the open document and exports it (executor thread; "terminé" / leaving the screen), then
+   * shows the result in a toast, the screen being gone.
+   */
+  private void closeAndExportOpenDocument() {
+    docs.closeOpen();
+    ExportOutcome out = exportPending();
+    if (out.message() == null) return;
+    String msg = out.message();
+    Log.i(TAG, "closed document on exit: " + msg);
+    main.post(() -> UIUtils.showToast(appCtx, msg, Toast.LENGTH_LONG));
   }
 
   private String reasonOrUnknown(@Nullable String reason) {
@@ -932,59 +1014,48 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     executor.execute(
         () -> {
           final String msg;
-          // Last attempt failed: the top of the stack is an older good page the user did not
-          // ask to delete. Delete nothing; a second "annule" then removes it.
-          if (!lastAttemptSaved) {
-            if (results.isEmpty()) {
+          BatchDocumentStack.Undo<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> u =
+              docs.undo();
+          switch (u.kind()) {
+            case NOTHING:
               msg = appCtx.getString(R.string.batch_nothing_to_undo);
-            } else {
-              lastAttemptSaved = true;
+              break;
+            case ARMED:
+              // Last attempt failed: the last page is an older good one the user did not ask to
+              // delete. Nothing deleted; a second "annule" then removes it.
               msg = appCtx.getString(R.string.batch_undo_after_failure);
-            }
-            postUndoResult(msg);
-            return;
+              break;
+            default:
+              pipeline.undoPage(u.removed());
+              // The previous document is open again: its export is redone when it closes
+              if (u.reopenedHandle() != null) pipeline.unexport(u.reopenedHandle());
+              msg = appCtx.getString(R.string.batch_last_undone);
+              break;
           }
-          BatchScanPipeline.Result last = results.poll();
-          if (last == null) {
-            msg = appCtx.getString(R.string.batch_nothing_to_undo);
-          } else {
-            pipeline.undo(last);
-            lastAttemptSaved = false;
-            msg = appCtx.getString(R.string.batch_last_undone);
-          }
-          postUndoResult(msg);
+          postState(msg, false, false);
         });
   }
 
-  private void postUndoResult(String msg) {
-    final int count = results.size();
-    main.post(
-        () -> {
-          savedPages = count;
-          lastMessage = msg;
-          if (isViewAlive()) updateUi();
-        });
-  }
-
-  /** Posts the outcome of a processed page to the main thread (tone, counter, message). */
-  private void postResult(boolean ok, String msg) {
-    final int count = results.size();
+  /**
+   * Posts the outcome of an executor task to the main thread: counters, message and, for a
+   * processed page, the end of processing and the tone.
+   */
+  private void postState(String msg, boolean processed, boolean ok) {
+    final BatchDocumentStack.Counts snapshot = docs.snapshot();
     main.post(
         () -> {
           // Bookkeeping regardless of the view; only the UI part is guarded.
-          sm.onProcessingFinished();
-          savedPages = count;
+          if (processed) sm.onProcessingFinished();
+          counts = snapshot;
           lastMessage = msg;
-          if (!isViewAlive() || feedback == null) return;
-          if (ok) feedback.saved();
-          else feedback.error();
+          if (!isViewAlive()) return;
+          if (processed) {
+            if (feedback == null) return;
+            if (ok) feedback.saved();
+            else feedback.error();
+          }
           updateUi();
         });
-  }
-
-  private String displayName(Uri uri) {
-    DocumentFile f = DocumentFile.fromSingleUri(appCtx, uri);
-    return f != null && f.getName() != null ? f.getName() : "";
   }
 
   // ---- UI ----
@@ -1017,12 +1088,35 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       status = status + "\n" + getString(R.string.batch_status_processing, sm.getPending());
     }
     statusView.setText(status);
-    pagesView.setText(getString(R.string.batch_pages, savedPages));
+    String pages = getString(R.string.batch_pages, counts.totalPages());
+    if (counts.documentNumber() > 0) {
+      pages +=
+          "\n"
+              + getString(
+                  R.string.batch_document_page, counts.documentNumber(), counts.currentPageCount());
+    }
+    pagesView.setText(pages);
     lastView.setText(lastMessage);
-    scanButton.setEnabled(sm.getState() == BatchScanStateMachine.State.IDLE);
+    boolean idle = sm.getState() == BatchScanStateMachine.State.IDLE;
+    scanButton.setEnabled(idle);
+    nextPageButton.setEnabled(idle);
   }
 
   // ---- settings ----
+
+  private static int idFor(BatchScanSettings.JpegMultiPage multi) {
+    return switch (multi) {
+      case ZIP -> R.id.batch_rb_multi_zip;
+      case PDF -> R.id.batch_rb_multi_pdf;
+      default -> R.id.batch_rb_multi_numbered;
+    };
+  }
+
+  private static BatchScanSettings.JpegMultiPage multiPageFor(int radioId) {
+    if (radioId == R.id.batch_rb_multi_zip) return BatchScanSettings.JpegMultiPage.ZIP;
+    if (radioId == R.id.batch_rb_multi_pdf) return BatchScanSettings.JpegMultiPage.PDF;
+    return BatchScanSettings.JpegMultiPage.NUMBERED;
+  }
 
   private void showSettings() {
     View v = getLayoutInflater().inflate(R.layout.dialog_batch_settings, null);
@@ -1040,6 +1134,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     ((RadioButton) v.findViewById(R.id.batch_rb_pdf)).setChecked(!settings.isJpeg());
     ((RadioButton) v.findViewById(R.id.batch_rb_jpeg)).setChecked(settings.isJpeg());
     ocr.setChecked(settings.isOcrEnabled());
+    View multiGroup = v.findViewById(R.id.batch_jpeg_multipage_group);
+    RadioGroup rgMulti = v.findViewById(R.id.batch_rg_jpeg_multipage);
+    rgMulti.check(idFor(settings.getJpegMultiPage()));
+    multiGroup.setVisibility(settings.isJpeg() ? View.VISIBLE : View.GONE);
+    rgMulti.setOnCheckedChangeListener((g, id) -> settings.setJpegMultiPage(multiPageFor(id)));
 
     rgCrop.setOnCheckedChangeListener(
         (g, id) ->
@@ -1047,7 +1146,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                 id == R.id.batch_rb_crop_fixed
                     ? BatchScanSettings.CropMode.FIXED
                     : BatchScanSettings.CropMode.AUTO));
-    rgFormat.setOnCheckedChangeListener((g, id) -> settings.setJpeg(id == R.id.batch_rb_jpeg));
+    rgFormat.setOnCheckedChangeListener(
+        (g, id) -> {
+          settings.setJpeg(id == R.id.batch_rb_jpeg);
+          multiGroup.setVisibility(id == R.id.batch_rb_jpeg ? View.VISIBLE : View.GONE);
+        });
     ocr.setOnCheckedChangeListener((b, checked) -> settings.setOcrEnabled(checked));
     memorize.setOnClickListener(x -> memorizeFraming());
     chooseInbox.setOnClickListener(x -> inboxPicker.launch(null));

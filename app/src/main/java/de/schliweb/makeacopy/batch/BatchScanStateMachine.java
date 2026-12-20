@@ -30,9 +30,11 @@ public final class BatchScanStateMachine {
     NONE,
     /** Capture a page and process it. */
     CAPTURE,
-    /** Delete the last scan. */
+    /** Capture a page and append it to the open document (as {@link #CAPTURE} without one). */
+    APPEND,
+    /** Delete the last page. */
     UNDO,
-    /** Capture a new page; the caller replaces the last scan once the new one is saved. */
+    /** Capture a new page; the caller decides what it means (see {@code BatchDocumentStack}). */
     REDO,
     PAUSE,
     RESUME,
@@ -70,6 +72,9 @@ public final class BatchScanStateMachine {
           case SCAN:
             state = State.CAPTURING;
             return Action.CAPTURE;
+          case SUITE:
+            state = State.CAPTURING;
+            return Action.APPEND;
           case REFAIS:
             state = State.CAPTURING;
             return Action.REDO;

@@ -3,7 +3,7 @@
     <string name="batch_scan_cd">Voice batch mode</string>
     <string name="batch_title">Voice batch scan</string>
     <string name="batch_status_loading">Loading voice model…</string>
-    <string name="batch_status_listening">Listening: say \"scan\"</string>
+    <string name="batch_status_listening">Listening: say \"scan\" or \"suite\"</string>
     <string name="batch_status_paused">Paused: say \"reprends\"</string>
     <string name="batch_status_capturing">Capturing…</string>
     <string name="batch_status_processing">Processing: %1$d</string>
@@ -12,7 +12,7 @@
     <string name="batch_last_no_document">no document found</string>
     <string name="batch_last_no_framing">no framing memorized — use \"Memorize framing\" in settings</string>
     <string name="batch_last_failed">Failed: %1$s</string>
-    <string name="batch_last_undone">Last scan deleted</string>
+    <string name="batch_last_undone">Last page deleted</string>
     <string name="batch_nothing_to_undo">Nothing to undo</string>
     <string name="batch_need_inbox">Choose a destination folder first (settings)</string>
     <string name="batch_need_permissions">Camera and microphone permissions are required</string>
@@ -33,7 +33,6 @@
     <string name="batch_inbox_current">Destination folder: %1$s</string>
     <string name="batch_inbox_none">No destination folder selected</string>
     <string name="batch_choose_inbox">Choose destination folder</string>
-    <string name="batch_last_replaced">Replaced: %1$s</string>
     <string name="batch_last_failed_kept">Failed (%1$s) — previous page kept</string>
     <string name="batch_model_missing">Voice model not included in this build</string>
     <string name="batch_framing_title">Adjust framing</string>
@@ -48,4 +47,13 @@
     <string name="batch_reason_camera_not_ready">camera not ready</string>
     <string name="batch_framing_capture_failed">Capture failed, framing not memorized</string>
     <string name="batch_mic_denied">Microphone permission denied — use the Scan button</string>
+    <string name="batch_next_page">Next page</string>
+    <string name="batch_document_page">Document %1$d · page %2$d</string>
+    <string name="batch_page_saved">Page %1$d saved (document in progress)</string>
+    <string name="batch_page_replaced">Page %1$d replaced (document in progress)</string>
+    <string name="batch_exported">Exported: %1$s (%2$d pages)</string>
+    <string name="batch_export_failed">Document export failed: %1$s</string>
+    <string name="batch_jpeg_multipage">Multi-page JPEG documents</string>
+    <string name="batch_jpeg_multipage_numbered">One JPEG file per page</string>
+    <string name="batch_jpeg_multipage_zip">ZIP archive</string>
 </resources>
