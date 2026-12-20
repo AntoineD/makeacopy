@@ -10,6 +10,8 @@
 package de.schliweb.makeacopy.batch;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import de.schliweb.makeacopy.batch.BatchScanStateMachine.Action;
 import de.schliweb.makeacopy.batch.BatchScanStateMachine.State;
@@ -65,6 +67,29 @@ public class BatchScanStateMachineTest {
     assertEquals(Action.RESUME, sm.onCommand(VoiceCommand.REPRENDS));
     assertEquals(State.IDLE, sm.getState());
     assertEquals(Action.CAPTURE, sm.onCommand(VoiceCommand.SCAN));
+  }
+
+  @Test
+  public void termineDuringCaptureWaitsForTheCapture() {
+    BatchScanStateMachine sm = new BatchScanStateMachine();
+    assertEquals(Action.CAPTURE, sm.onCommand(VoiceCommand.SCAN));
+    assertFalse(sm.isExitPending());
+    assertEquals(Action.NONE, sm.onCommand(VoiceCommand.TERMINE));
+    assertEquals(Action.NONE, sm.onCommand(VoiceCommand.TERMINE));
+    assertTrue(sm.isExitPending());
+    assertEquals(State.CAPTURING, sm.getState());
+    assertTrue(sm.onCaptureFinished());
+    assertFalse(sm.isExitPending());
+    assertEquals(State.IDLE, sm.getState());
+    assertFalse(sm.onCaptureFinished());
+    assertEquals(Action.EXIT, sm.onCommand(VoiceCommand.TERMINE));
+  }
+
+  @Test
+  public void captureFinishedWithoutExitRequestReportsNothing() {
+    BatchScanStateMachine sm = new BatchScanStateMachine();
+    sm.onCommand(VoiceCommand.SCAN);
+    assertFalse(sm.onCaptureFinished());
   }
 
   @Test

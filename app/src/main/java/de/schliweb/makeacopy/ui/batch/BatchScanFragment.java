@@ -74,16 +74,20 @@ import de.schliweb.makeacopy.R;
 import de.schliweb.makeacopy.batch.BatchDocumentStack;
 import de.schliweb.makeacopy.batch.BatchDocumentStack.Kind;
 import de.schliweb.makeacopy.batch.BatchDocumentStack.Request;
+import de.schliweb.makeacopy.batch.BatchExecutor;
+import de.schliweb.makeacopy.batch.BatchExportJournal;
 import de.schliweb.makeacopy.batch.BatchFeedback;
 import de.schliweb.makeacopy.batch.BatchScanPipeline;
 import de.schliweb.makeacopy.batch.BatchScanSettings;
 import de.schliweb.makeacopy.batch.BatchScanStateMachine;
+import de.schliweb.makeacopy.data.CompletedScansRegistry;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
 import de.schliweb.makeacopy.ui.camera.CameraFragment;
 import de.schliweb.makeacopy.ui.camera.FocusRingView;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
+import de.schliweb.makeacopy.ui.export.session.CompletedScan;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.ui.HapticsUtils;
 import de.schliweb.makeacopy.utils.ui.ScreenProtection;
@@ -92,8 +96,9 @@ import de.schliweb.makeacopy.voice.VoiceCommand;
 import de.schliweb.makeacopy.voice.VoiceCommandListener;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.inject.Inject;
@@ -127,7 +132,15 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   // Fragment lifetime: queued pages keep draining (in order) while the view is rebuilt.
   private final BatchDocumentStack<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> docs =
       new BatchDocumentStack<>(); // executor thread only
+  // Shared by all instances of the screen (see BatchExecutor), so work of a destroyed instance and
+  // of its successor never overlaps.
   private ExecutorService executor;
+  // main thread; set in onDestroy: no new work is submitted, queued tasks still run in order
+  private boolean destroyed;
+  // Documents not exported yet, for recovery after a process death; executor thread only.
+  private BatchExportJournal journal;
+  // Documents of an earlier run whose recovery export failed: kept in the journal (executor only)
+  private List<List<String>> recoveryFailed = new ArrayList<>();
 
   private Context appCtx;
   private BatchScanSettings settings;
@@ -141,6 +154,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Nullable private CameraCornersOverlay cornersOverlay;
   // Live analysis runs only while neither a capture nor the detection preview is active.
   private boolean capturing; // main thread
+  // main thread; "terminé" was heard during the capture that just ended: exit once handed over
+  private boolean exitAfterCapture;
   private boolean previewShown; // main thread
   private int tapToFocusRequestId; // main thread; ignores superseded focus results
   private boolean cameraBindRequested; // main thread; one bind per view lifetime
@@ -191,7 +206,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     appCtx = requireContext().getApplicationContext();
     settings = new BatchScanSettings(appCtx);
     pipeline = new BatchScanPipeline(appCtx, docQuadRunner, scansRepository, settings);
-    executor = Executors.newSingleThreadExecutor();
+    executor = BatchExecutor.get();
+    journal = BatchExportJournal.forFilesDir(appCtx.getFilesDir());
+    // First task: nothing of this session is processed before the previous one is recovered
+    executor.execute(this::recoverPendingDocuments);
     // Tied to the fragment (not the view): the editor answers while this fragment's view is gone.
     getParentFragmentManager()
         .setFragmentResultListener(
@@ -267,7 +285,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
     scanButton.setOnClickListener(v -> handleCommand(VoiceCommand.SCAN));
     nextPageButton.setOnClickListener(v -> handleCommand(VoiceCommand.SUITE));
-    view.findViewById(R.id.batch_button_done).setOnClickListener(v -> exit());
+    view.findViewById(R.id.batch_button_done)
+        .setOnClickListener(v -> handleCommand(VoiceCommand.TERMINE));
     view.findViewById(R.id.batch_button_settings).setOnClickListener(v -> showSettings());
 
     requireActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -341,7 +360,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     // pipeline (and its OCR engine) goes away. Not on pause: the user may come back.
     executor.execute(this::closeAndExportOpenDocument);
     executor.execute(pipeline::close);
-    executor.shutdown();
+    destroyed = true;
     super.onDestroy();
   }
 
@@ -690,11 +709,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             HapticsUtils.vibrateOneShot(getContext(), 30L);
             capturing = false;
             syncLiveAnalysis();
-            sm.onCaptureFinished();
+            final boolean exitRequested = sm.onCaptureFinished();
             if (!isViewAlive() || !isExecutorAlive()) {
               discard(file);
               return;
             }
+            exitAfterCapture = exitRequested;
             onFile.accept(file);
             updateUi();
           }
@@ -762,7 +782,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   /** True while work may still be submitted (fragment not destroyed). */
   private boolean isExecutorAlive() {
-    return executor != null && !executor.isShutdown();
+    return executor != null && !destroyed;
   }
 
   private static void discard(File file) {
@@ -770,8 +790,15 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     file.delete();
   }
 
+  /** Returns and clears the exit request that came with the capture just handed over. */
+  private boolean takeExitAfterCapture() {
+    boolean exit = exitAfterCapture;
+    exitAfterCapture = false;
+    return exit;
+  }
+
   private void failCapture(@Nullable String msg, Request request) {
-    sm.onCaptureFinished();
+    final boolean exitRequested = sm.onCaptureFinished();
     // A failed capture is a failed attempt of the planned kind; the stack is owned by the
     // executor thread.
     if (isExecutorAlive()) executor.execute(() -> docs.fail(docs.plan(request)));
@@ -784,15 +811,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                 : R.string.batch_last_failed,
             reasonOrUnknown(msg)));
     updateUi();
+    if (exitRequested) exit(); // after the failure was reported
   }
 
   /** Failure of the framing reference capture: must not touch the batch page state. */
   private void failFramingCapture() {
-    sm.onCaptureFinished();
+    final boolean exitRequested = sm.onCaptureFinished();
     if (!isViewAlive()) return;
     if (feedback != null) feedback.error();
     UIUtils.showToast(requireContext(), R.string.batch_framing_capture_failed, Toast.LENGTH_SHORT);
     updateUi();
+    if (exitRequested) exit();
   }
 
   /** The state machine refused a capture (paused / already capturing). */
@@ -851,7 +880,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       return;
     }
     BatchScanStateMachine.Action action = sm.onCommand(command);
-    if (action != BatchScanStateMachine.Action.NONE) feedback.understood();
+    if (action != BatchScanStateMachine.Action.NONE
+        || (command == VoiceCommand.TERMINE && sm.isExitPending())) {
+      feedback.understood();
+    }
     switch (action) {
       case CAPTURE:
         captureFor(Request.SCAN);
@@ -877,7 +909,14 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   }
 
   private void captureFor(Request request) {
-    capture(file -> enqueueProcessing(file, request), msg -> failCapture(msg, request));
+    capture(
+        file -> {
+          enqueueProcessing(file, request);
+          // "terminé" came during the capture: leave now that the page is queued for processing
+          // (the queue keeps draining; onDestroy then closes and exports the document)
+          if (takeExitAfterCapture()) exit();
+        },
+        msg -> failCapture(msg, request));
   }
 
   private void exit() {
@@ -911,6 +950,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             BatchScanPipeline.Page page = pipeline.processPage(file);
             BatchDocumentStack.Commit<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> c =
                 docs.commit(kind, page);
+            syncJournal(); // the page is in the registry: it must be in the journal too
             // pages of a document of two or more pages no longer need their in-memory bitmap
             for (BatchScanPipeline.Page p : c.demoted()) p.releaseBitmap();
             // best-effort, failures logged in undoPage
@@ -954,6 +994,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     try {
       BatchScanPipeline.ExportHandle h = pipeline.exportDocument(doc.pages());
       doc.setHandle(h);
+      syncJournal(); // right away: keeps the window for a duplicate export small
       return h.pageCount() == 1
           ? appCtx.getString(R.string.batch_last_saved, h.displayName())
           : appCtx.getString(R.string.batch_exported, h.displayName(), h.pageCount());
@@ -992,11 +1033,72 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
    */
   private void closeAndExportOpenDocument() {
     docs.closeOpen();
+    syncJournal();
     ExportOutcome out = exportPending();
     if (out.message() == null) return;
     String msg = out.message();
     Log.i(TAG, "closed document on exit: " + msg);
     main.post(() -> UIUtils.showToast(appCtx, msg, Toast.LENGTH_LONG));
+  }
+
+  /**
+   * Rewrites the recovery journal: the documents of an earlier run still to recover, then the
+   * documents of this session not exported (executor thread).
+   */
+  private void syncJournal() {
+    List<List<String>> all = new ArrayList<>(recoveryFailed);
+    for (BatchDocumentStack.Document<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> d :
+        docs.unexportedDocuments()) {
+      List<String> ids = new ArrayList<>();
+      for (BatchScanPipeline.Page p : d.pages()) ids.add(p.scanId());
+      all.add(ids);
+    }
+    journal.save(all);
+  }
+
+  /**
+   * Exports the documents an earlier run left in the journal (executor thread, first task). They
+   * are not put in this session's stack ("annule" cannot touch them); the failed ones stay in the
+   * journal for the next start.
+   */
+  private void recoverPendingDocuments() {
+    List<List<String>> pending = journal.load();
+    if (pending.isEmpty()) return;
+    CompletedScansRegistry registry = CompletedScansRegistry.get(appCtx);
+    BatchExportJournal.Recovery r =
+        BatchExportJournal.<BatchScanPipeline.Page>recover(
+            pending,
+            id -> {
+              CompletedScan scan = registry.findById(id);
+              return scan == null ? null : BatchScanPipeline.Page.fromPersisted(scan);
+            },
+            pages -> {
+              try {
+                pipeline.exportDocument(pages);
+                return true;
+              } catch (Throwable t) {
+                Log.w(TAG, "Recovery export failed", t);
+                return false;
+              }
+            },
+            stillPending -> {
+              // After each document: a kill mid-recovery must not export a document twice
+              recoveryFailed = new ArrayList<>(stillPending);
+              syncJournal();
+            });
+    recoveryFailed = new ArrayList<>(r.remaining());
+    syncJournal();
+    if (r.recovered() == 0 && r.failed() == 0) return;
+    StringBuilder sb = new StringBuilder();
+    if (r.recovered() > 0) {
+      sb.append(appCtx.getString(R.string.batch_recovered, r.recovered()));
+    }
+    if (r.failed() > 0) {
+      if (sb.length() > 0) sb.append('\n');
+      sb.append(appCtx.getString(R.string.batch_recovery_failed, r.failed()));
+    }
+    Log.i(TAG, "recovery: " + sb);
+    postState(sb.toString(), false, false, r.failed() > 0);
   }
 
   private String reasonOrUnknown(@Nullable String reason) {
@@ -1013,7 +1115,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private void enqueueUndo() {
     executor.execute(
         () -> {
-          final String msg;
+          String msg;
+          boolean error = false;
           BatchDocumentStack.Undo<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> u =
               docs.undo();
           switch (u.kind()) {
@@ -1028,11 +1131,20 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             default:
               pipeline.undoPage(u.removed());
               // The previous document is open again: its export is redone when it closes
-              if (u.reopenedHandle() != null) pipeline.unexport(u.reopenedHandle());
+              boolean deleted = u.reopenedHandle() == null || pipeline.unexport(u.reopenedHandle());
+              syncJournal();
               msg = appCtx.getString(R.string.batch_last_undone);
+              if (!deleted) {
+                // The old file stays in the inbox: the re-export will make a duplicate
+                msg +=
+                    "\n"
+                        + appCtx.getString(
+                            R.string.batch_unexport_failed, u.reopenedHandle().displayName());
+                error = true;
+              }
               break;
           }
-          postState(msg, false, false);
+          postState(msg, false, false, error);
         });
   }
 
@@ -1041,6 +1153,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
    * processed page, the end of processing and the tone.
    */
   private void postState(String msg, boolean processed, boolean ok) {
+    postState(msg, processed, ok, false);
+  }
+
+  /** As above; {@code errorTone} also plays the error tone for a task that is not a page. */
+  private void postState(String msg, boolean processed, boolean ok, boolean errorTone) {
     final BatchDocumentStack.Counts snapshot = docs.snapshot();
     main.post(
         () -> {
@@ -1053,6 +1170,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             if (feedback == null) return;
             if (ok) feedback.saved();
             else feedback.error();
+          } else if (errorTone && feedback != null) {
+            feedback.error();
           }
           updateUi();
         });
@@ -1076,7 +1195,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     if (voiceState == VoiceState.LOADING) {
       status = getString(R.string.batch_status_loading);
     } else if (sm.getState() == BatchScanStateMachine.State.CAPTURING) {
-      status = getString(R.string.batch_status_capturing);
+      status =
+          getString(
+              sm.isExitPending()
+                  ? R.string.batch_status_exit_after_capture
+                  : R.string.batch_status_capturing);
     } else if (sm.getState() == BatchScanStateMachine.State.PAUSED) {
       status = getString(R.string.batch_status_paused);
     } else if (voiceState == VoiceState.LISTENING) {
@@ -1196,6 +1319,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     if (feedback != null) feedback.understood();
     capture(
         file -> {
+          if (takeExitAfterCapture()) { // "terminé" during the reference capture: just leave
+            discard(file);
+            exit();
+            return;
+          }
           if (settingsDialog != null) settingsDialog.dismiss();
           Bundle args = new Bundle();
           args.putString(FramingEditorFragment.ARG_PATH, file.getAbsolutePath());

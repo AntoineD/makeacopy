@@ -43,6 +43,7 @@ public final class BatchScanStateMachine {
 
   private State state = State.IDLE;
   private int pending;
+  private boolean exitPending;
 
   public State getState() {
     return state;
@@ -53,10 +54,28 @@ public final class BatchScanStateMachine {
     return pending;
   }
 
-  /** Handles a command and returns the action to run ({@link Action#NONE} if ignored). */
+  /**
+   * True while "terminé" was heard during a capture: the exit happens once {@link
+   * #onCaptureFinished()} reports it.
+   */
+  public boolean isExitPending() {
+    return exitPending;
+  }
+
+  /**
+   * Handles a command and returns the action to run ({@link Action#NONE} if ignored). "terminé"
+   * during a capture does not exit (the page would be lost): it records an exit request, see {@link
+   * #isExitPending()} and {@link #onCaptureFinished()}.
+   */
   public Action onCommand(VoiceCommand command) {
     if (command == null) return Action.NONE;
-    if (command == VoiceCommand.TERMINE) return Action.EXIT;
+    if (command == VoiceCommand.TERMINE) {
+      if (state == State.CAPTURING) {
+        exitPending = true;
+        return Action.NONE;
+      }
+      return Action.EXIT;
+    }
     switch (state) {
       case PAUSED:
         if (command == VoiceCommand.REPRENDS) {
@@ -89,9 +108,17 @@ public final class BatchScanStateMachine {
     }
   }
 
-  /** The capture (shutter + image written) finished, successfully or not. */
-  public void onCaptureFinished() {
+  /**
+   * The capture (shutter + image written) finished, successfully or not.
+   *
+   * @return true if an exit was requested meanwhile (consumed: the caller exits, after handing the
+   *     captured page over for processing)
+   */
+  public boolean onCaptureFinished() {
     if (state == State.CAPTURING) state = State.IDLE;
+    boolean exit = exitPending;
+    exitPending = false;
+    return exit;
   }
 
   public void onProcessingStarted() {

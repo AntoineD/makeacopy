@@ -17,6 +17,7 @@ import android.provider.DocumentsContract;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.documentfile.provider.DocumentFile;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
@@ -99,6 +100,14 @@ public final class BatchScanPipeline {
       this.ocrText = ocrText;
       this.words = words;
       this.warped = warped;
+    }
+
+    /**
+     * A page rebuilt from the registry (recovery after a process death): no bitmap, no OCR result
+     * in memory, everything is read back from the files persisted with the page.
+     */
+    public static Page fromPersisted(CompletedScan persisted) {
+      return new Page(persisted, null, null, null);
     }
 
     public String scanId() {
@@ -460,13 +469,21 @@ public final class BatchScanPipeline {
 
   /**
    * Deletes what {@link #exportDocument} created (library entries and exported files); the pages
-   * stay, so the document can be exported again when it closes. Best-effort.
+   * stay, so the document can be exported again when it closes. Best-effort: every deletion is
+   * attempted.
+   *
+   * @return true if every exported file is gone (one that was already gone counts as deleted);
+   *     failures to delete library entries are only logged and do not matter
    */
-  public void unexport(@NonNull ExportHandle handle) {
+  public boolean unexport(@NonNull ExportHandle handle) {
     for (String id : handle.libraryIds()) {
       quietly("unexport: library", () -> scansRepository.deleteScan(app, id));
     }
-    for (Uri u : handle.uris()) deleteDocument(u);
+    boolean allDeleted = true;
+    for (Uri u : handle.uris()) {
+      if (!deleteDocument(u)) allDeleted = false;
+    }
+    return allDeleted;
   }
 
   // ---- internals ----
@@ -821,11 +838,24 @@ public final class BatchScanPipeline {
     void run() throws Exception;
   }
 
-  private void deleteDocument(@Nullable Uri uri) {
-    if (uri == null) return;
-    quietly(
-        "export delete failed",
-        () -> DocumentsContract.deleteDocument(app.getContentResolver(), uri));
+  /**
+   * @return true if the document is gone afterwards (also when it was already gone)
+   */
+  private boolean deleteDocument(@Nullable Uri uri) {
+    if (uri == null) return true;
+    try {
+      if (DocumentsContract.deleteDocument(app.getContentResolver(), uri)) return true;
+    } catch (Throwable t) {
+      Log.w(TAG, "export delete failed", t);
+    }
+    // Refused or failed: fine if the file does not exist (any more)
+    try {
+      DocumentFile f = DocumentFile.fromSingleUri(app, uri);
+      return f == null || !f.exists();
+    } catch (Throwable t) {
+      Log.w(TAG, "export delete: cannot check existence", t);
+      return false;
+    }
   }
 
   private static void recycle(@Nullable Bitmap b) {
