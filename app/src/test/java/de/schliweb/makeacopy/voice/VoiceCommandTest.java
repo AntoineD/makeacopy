@@ -20,6 +20,7 @@ public class VoiceCommandTest {
   public void parsesSingleCommands() {
     assertEquals(VoiceCommand.SCAN, VoiceCommand.parse("{\"text\" : \"scan\"}"));
     assertEquals(VoiceCommand.ANNULE, VoiceCommand.parse("{\"text\":\"annule\"}"));
+    assertEquals(VoiceCommand.SUITE, VoiceCommand.parse("{\"text\" : \"suite\"}"));
     assertEquals(VoiceCommand.REFAIS, VoiceCommand.parse("{ \"text\" : \"refais\" }"));
     assertEquals(VoiceCommand.PAUSE, VoiceCommand.parse("{\"text\" : \"pause\"}"));
     assertEquals(VoiceCommand.REPRENDS, VoiceCommand.parse("{\"text\" : \"reprends\"}"));
@@ -29,6 +30,14 @@ public class VoiceCommandTest {
   public void parsesTermineWithAndWithoutAccent() {
     assertEquals(VoiceCommand.TERMINE, VoiceCommand.parse("{\"text\" : \"terminé\"}"));
     assertEquals(VoiceCommand.TERMINE, VoiceCommand.parse("{\"text\" : \"termine\"}"));
+  }
+
+  @Test
+  public void suiteHasTwoWords() {
+    assertEquals(VoiceCommand.SUITE, VoiceCommand.parse("{\"text\" : \"ajoute\"}"));
+    assertEquals(VoiceCommand.SUITE, VoiceCommand.parse("{\"text\" : \"  Ajoute \"}"));
+    assertEquals(VoiceCommand.SCAN, VoiceCommand.parse("{\"text\" : \"ajoute scan\"}"));
+    assertEquals(VoiceCommand.SUITE, VoiceCommand.parse("{\"text\" : \"scan suite\"}"));
   }
 
   @Test
@@ -54,9 +63,10 @@ public class VoiceCommandTest {
   @Test
   public void grammarContainsEveryCommandWordAndUnk() {
     String g = VoiceCommand.GRAMMAR_JSON;
-    for (String w : new String[] {"scan", "annule", "refais", "pause", "reprends", "terminé"}) {
+    for (String w : new String[] {"scan", "suite", "ajoute", "annule", "refais", "pause", "reprends", "terminé"}) {
       org.junit.Assert.assertTrue(w, g.contains("\"" + w + "\""));
     }
     org.junit.Assert.assertTrue(g.contains("\"[unk]\""));
+    org.junit.Assert.assertTrue(g.startsWith("[") && g.endsWith("]"));
   }
 }

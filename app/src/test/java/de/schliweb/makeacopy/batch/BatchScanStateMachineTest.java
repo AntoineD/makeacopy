@@ -31,6 +31,21 @@ public class BatchScanStateMachineTest {
   }
 
   @Test
+  public void suiteAppendsLikeScanInIdleOnly() {
+    BatchScanStateMachine sm = new BatchScanStateMachine();
+    assertEquals(Action.APPEND, sm.onCommand(VoiceCommand.SUITE));
+    assertEquals(State.CAPTURING, sm.getState());
+    assertEquals(Action.NONE, sm.onCommand(VoiceCommand.SUITE));
+    assertEquals(Action.NONE, sm.onCommand(VoiceCommand.SCAN));
+    sm.onCaptureFinished();
+    assertEquals(Action.APPEND, sm.onCommand(VoiceCommand.SUITE));
+    sm.onCaptureFinished();
+    sm.onCommand(VoiceCommand.PAUSE);
+    assertEquals(Action.NONE, sm.onCommand(VoiceCommand.SUITE));
+    assertEquals(State.PAUSED, sm.getState());
+  }
+
+  @Test
   public void annuleAndRefais() {
     BatchScanStateMachine sm = new BatchScanStateMachine();
     assertEquals(Action.UNDO, sm.onCommand(VoiceCommand.ANNULE));

@@ -21,6 +21,8 @@ import java.util.stream.Collectors;
 /** French voice commands of the batch scan mode. */
 public enum VoiceCommand {
   SCAN("scan"),
+  /** Appends a page to the open document ("suite" / "ajoute"). */
+  SUITE("suite", "ajoute"),
   ANNULE("annule"),
   REFAIS("refais"),
   PAUSE("pause"),
@@ -30,22 +32,26 @@ public enum VoiceCommand {
   /** Vosk grammar (JSON array) restricting recognition to the commands. */
   public static final String GRAMMAR_JSON =
       Arrays.stream(values())
-          .map(c -> "\"" + c.word + "\"")
+          .flatMap(c -> Arrays.stream(c.words))
+          .map(w -> "\"" + w + "\"")
           .collect(Collectors.joining(",", "[", ",\"[unk]\"]"));
 
   /** Accent-free spoken word to command. */
   private static final Map<String, VoiceCommand> BY_WORD = new HashMap<>();
 
   static {
-    for (VoiceCommand c : values()) BY_WORD.put(normalize(c.word), c);
+    for (VoiceCommand c : values()) {
+      for (String w : c.words) BY_WORD.put(normalize(w), c);
+    }
   }
 
   private static final Pattern TEXT_FIELD = Pattern.compile("\"text\"\\s*:\\s*\"([^\"]*)\"");
 
-  private final String word;
+  /** Every word that triggers the command (all are in the grammar). */
+  private final String[] words;
 
-  VoiceCommand(String word) {
-    this.word = word;
+  VoiceCommand(String... words) {
+    this.words = words;
   }
 
   /**

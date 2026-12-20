@@ -122,6 +122,19 @@
                 android:layout_height="0dp"/>
 
         <Button
+                android:id="@+id/batch_button_next_page"
+                style="@style/Widget.MakeACopy.Button.Tonal"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:text="@string/batch_next_page"/>
+
+        <Space
+                android:layout_width="12dp"
+                android:layout_height="0dp"/>
+
+        <Button
                 android:id="@+id/batch_button_scan"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"

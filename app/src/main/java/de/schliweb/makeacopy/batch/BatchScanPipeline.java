@@ -34,23 +34,36 @@ import de.schliweb.makeacopy.utils.export.jpeg.JpegExportOptions;
 import de.schliweb.makeacopy.utils.export.jpeg.JpegExporter;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.image.DocumentCleanupMode;
+import de.schliweb.makeacopy.utils.image.ImageDecodeUtils;
 import de.schliweb.makeacopy.utils.image.ImageLoader;
 import de.schliweb.makeacopy.utils.image.ImageOps;
 import de.schliweb.makeacopy.utils.infra.FileUtils;
 import de.schliweb.makeacopy.utils.ocr.MultiColumnOcrPrefs;
 import de.schliweb.makeacopy.utils.ocr.OCRHelper;
 import de.schliweb.makeacopy.utils.ocr.OcrRecognitionPipeline;
+import de.schliweb.makeacopy.utils.ocr.PageOcrFiles;
 import de.schliweb.makeacopy.utils.ocr.RecognizedWord;
+import de.schliweb.makeacopy.utils.ocr.WordsJson;
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
- * Processes one captured page of the voice batch scan mode. All methods block and must be called
- * off the main thread, one page at a time.
+ * Processes the pages of the voice batch scan mode and exports documents. All methods block and
+ * must be called off the main thread, one at a time.
  *
- * <p>Steps: decode (EXIF) → crop (AUTO / FIXED) → warp → optional OCR → persist in the registry →
- * export to the inbox folder (PDF or JPEG) → index in the library.
+ * <p>Per page ({@link #processPage}): decode (EXIF) → crop (AUTO / FIXED) → warp → optional OCR →
+ * persist in the registry. Per document ({@link #exportDocument}, once the document is closed, see
+ * {@link BatchDocumentStack}): export to the inbox folder (PDF, or JPEG: numbered files / ZIP / PDF
+ * for several pages) → index in the library.
  *
  * <p>In AUTO crop mode, when no document is detected on a page the corners of the previous
  * successful detection are reused (intended: the phone stands still, so a page that is hard to
@@ -64,8 +77,93 @@ public final class BatchScanPipeline {
 
   private static final String TAG = "BatchScanPipeline";
 
-  /** A saved page; kept by the caller for {@code annule}. */
-  public record Result(String scanId, Uri exportUri, String libraryId) {}
+  /**
+   * A saved page (in the registry); kept by the caller until its document is exported or the page
+   * is undone. While its document has a single page it also holds the warped bitmap, so that the
+   * export is identical to the one of a lone page; {@link #releaseBitmap()} drops it. The OCR
+   * result is held in memory until the page's first successful export; it is read back from the
+   * files persisted with the page if the document is exported again.
+   */
+  public static final class Page {
+    private final CompletedScan persisted;
+    private String ocrText;
+    private List<RecognizedWord> words;
+    private Bitmap warped;
+
+    Page(
+        CompletedScan persisted,
+        @Nullable String ocrText,
+        @Nullable List<RecognizedWord> words,
+        @Nullable Bitmap warped) {
+      this.persisted = persisted;
+      this.ocrText = ocrText;
+      this.words = words;
+      this.warped = warped;
+    }
+
+    public String scanId() {
+      return persisted.id();
+    }
+
+    /** Idempotent; executor thread only. */
+    public void releaseBitmap() {
+      recycle(warped);
+      warped = null;
+    }
+
+    /** Drops the in-memory OCR result (persisted with the page); executor thread only. */
+    void releaseOcr() {
+      ocrText = null;
+      words = null;
+    }
+
+    @Nullable
+    String ocrText() {
+      if (ocrText != null) return ocrText;
+      String path = persisted.ocrTextPath();
+      if (path == null) return null;
+      File f = new File(path);
+      if (!isPlain(persisted.ocrFormat())) {
+        File dir = f.getParentFile();
+        if (dir == null) return null;
+        f = new File(dir, PageOcrFiles.TEXT_FILE);
+      }
+      if (!f.isFile()) return null;
+      try {
+        return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+      } catch (IOException e) {
+        Log.w(TAG, "cannot read OCR text of page " + scanId(), e);
+        return null;
+      }
+    }
+
+    /** The OCR words, or {@code null} when there are none. */
+    @Nullable
+    List<RecognizedWord> words() {
+      List<RecognizedWord> w = words;
+      String path = persisted.ocrTextPath();
+      if (w == null && path != null && "words_json".equalsIgnoreCase(persisted.ocrFormat())) {
+        try {
+          w = WordsJson.parseFile(new File(path));
+        } catch (Exception e) {
+          Log.w(TAG, "cannot read OCR words of page " + scanId(), e);
+        }
+      }
+      return w != null && !w.isEmpty() ? w : null;
+    }
+
+    private static boolean isPlain(@Nullable String format) {
+      return format == null || "plain".equalsIgnoreCase(format);
+    }
+  }
+
+  /**
+   * What a document export created, to delete it again ({@link #unexport}).
+   *
+   * @param displayName name of the (first) exported file
+   */
+  public record ExportHandle(
+      List<Uri> uris, List<String> libraryIds, String displayName, int pageCount) {}
 
   /** Where the corners used for a page came from. */
   public enum CornersSource {
@@ -109,7 +207,7 @@ public final class BatchScanPipeline {
   /** Per-page stage durations in ms (0 = stage not run) for the timing log line. */
   private static final class PageTimings {
     final long start = SystemClock.elapsedRealtime();
-    long decode, prescale, preview, warp, ocr, persist, export, index;
+    long decode, prescale, preview, warp, ocr, persist;
     final BatchCornerDetector.Timings det = new BatchCornerDetector.Timings();
     String mode = "?";
     String source = "-";
@@ -136,10 +234,6 @@ public final class BatchScanPipeline {
           + ocr
           + " persist="
           + persist
-          + " export="
-          + export
-          + " index="
-          + index
           + " | mode="
           + mode
           + " source="
@@ -196,13 +290,15 @@ public final class BatchScanPipeline {
     return s != null && InboxExporter.hasValidPermission(ctx, Uri.parse(s));
   }
 
-  /** Runs the whole pipeline for one capture file (deleted afterwards). */
+  /**
+   * Runs the per-page pipeline for one capture file (deleted afterwards). The page is saved in the
+   * registry but not exported: see {@link #exportDocument}.
+   */
   @NonNull
-  public Result process(@NonNull File captureFile) throws PipelineException {
+  public Page processPage(@NonNull File captureFile) throws PipelineException {
     Bitmap source = null;
     Bitmap warped = null;
     Bitmap prescaled = null;
-    Uri exportUri = null;
     String scanId = null;
     final PageTimings tm = new PageTimings();
     try {
@@ -247,10 +343,8 @@ public final class BatchScanPipeline {
               source, resolved.corners(), ImageOps.WarpMode.AUTO_PROJECTIVE, null);
       tm.warp = SystemClock.elapsedRealtime() - t;
       if (warped == null) throw new PipelineException("warp failed", Reason.OTHER);
-      if (warped != source) {
-        recycle(source);
-        source = null;
-      }
+      if (warped != source) recycle(source);
+      source = null; // either recycled, or now owned as `warped`
 
       String ocrText = null;
       List<RecognizedWord> words = null;
@@ -290,24 +384,16 @@ public final class BatchScanPipeline {
               CompletedScan.NO_PDF_PAGE,
               CompletedScan.STATUS_IMPORTED);
       t = SystemClock.elapsedRealtime();
-      ScanPersister.persist(app, inMemory, ocrText, words);
+      CompletedScan persisted = ScanPersister.persist(app, inMemory, ocrText, words);
       tm.persist = SystemClock.elapsedRealtime() - t;
-
-      t = SystemClock.elapsedRealtime();
-      exportUri = createInboxTarget();
-      exportUri = writeExport(warped, words, exportUri);
-      String baseName = displayBaseName(exportUri);
-      tm.export = SystemClock.elapsedRealtime() - t;
-      t = SystemClock.elapsedRealtime();
-      String libraryId =
-          ScanLibraryIndexer.index(app, scansRepository, baseName, 1, exportUri, ocrText, baseName);
-      tm.index = SystemClock.elapsedRealtime() - t;
       Log.i(TAG, tm.format("page timings ms: total="));
-      return new Result(scanId, exportUri, libraryId);
+      Page page = new Page(persisted, ocrText, words, warped);
+      warped = null; // ownership passes to the page
+      return page;
     } catch (Throwable e) {
       Log.w(
           TAG, tm.format("page FAILED (" + e.getClass().getSimpleName() + ") timings ms: total="));
-      cleanupPartial(scanId, exportUri);
+      if (scanId != null) RegistryCleaner.removeEntryAndFiles(app, scanId);
       if (e instanceof PipelineException pe) throw pe;
       Log.w(TAG, "Pipeline failed", e);
       throw new PipelineException(String.valueOf(e.getMessage()), Reason.OTHER);
@@ -320,15 +406,67 @@ public final class BatchScanPipeline {
     }
   }
 
-  /** Removes everything a result created: library entry, registry entry + files, exported file. */
-  public void undo(@NonNull Result r) {
-    quietly(
-        "undo: library",
-        () -> {
-          if (r.libraryId() != null) scansRepository.deleteScan(app, r.libraryId());
-        });
-    RegistryCleaner.removeEntryAndFiles(app, r.scanId());
-    deleteDocument(r.exportUri());
+  /** Removes a page: registry entry and files (and its in-memory bitmap). */
+  public void undoPage(@NonNull Page page) {
+    page.releaseBitmap();
+    RegistryCleaner.removeEntryAndFiles(app, page.scanId());
+  }
+
+  /**
+   * Exports a closed document to the inbox folder and indexes it in the library. The pages stay in
+   * the registry; their in-memory bitmaps are released. On failure nothing is left in the inbox.
+   *
+   * <p>One page: exactly the former single-page path ({@link #writeExport}). Several pages: PDF, or
+   * for JPEG {@link BatchScanSettings#getJpegMultiPage()}.
+   */
+  @NonNull
+  public ExportHandle exportDocument(@NonNull List<Page> pages) throws PipelineException {
+    if (pages.isEmpty()) throw new PipelineException("empty document", Reason.OTHER);
+    final long start = SystemClock.elapsedRealtime();
+    final boolean jpeg = settings.isJpeg();
+    final BatchScanSettings.JpegMultiPage multi = settings.getJpegMultiPage();
+    final ExportBuilder out = new ExportBuilder();
+    try {
+      ExportHandle handle;
+      if (pages.size() == 1) {
+        handle = exportSinglePage(pages.get(0), out);
+      } else if (!jpeg || multi == BatchScanSettings.JpegMultiPage.PDF) {
+        handle = exportPdf(pages, out);
+      } else if (multi == BatchScanSettings.JpegMultiPage.ZIP) {
+        handle = exportZip(pages, out);
+      } else {
+        handle = exportNumberedJpegs(pages, out);
+      }
+      Log.i(
+          TAG,
+          "document export timings ms: total="
+              + (SystemClock.elapsedRealtime() - start)
+              + " | pages="
+              + pages.size()
+              + " format="
+              + (jpeg ? "JPEG/" + multi : "PDF"));
+      // The result is exported: the OCR is persisted with the pages if it is needed again
+      for (Page p : pages) p.releaseOcr();
+      return handle;
+    } catch (Throwable e) {
+      Log.w(TAG, "document export FAILED (" + e.getClass().getSimpleName() + ")", e);
+      unexport(out.partial());
+      if (e instanceof PipelineException pe) throw pe;
+      throw new PipelineException(String.valueOf(e.getMessage()), Reason.OTHER);
+    } finally {
+      for (Page p : pages) p.releaseBitmap();
+    }
+  }
+
+  /**
+   * Deletes what {@link #exportDocument} created (library entries and exported files); the pages
+   * stay, so the document can be exported again when it closes. Best-effort.
+   */
+  public void unexport(@NonNull ExportHandle handle) {
+    for (String id : handle.libraryIds()) {
+      quietly("unexport: library", () -> scansRepository.deleteScan(app, id));
+    }
+    for (Uri u : handle.uris()) deleteDocument(u);
   }
 
   // ---- internals ----
@@ -409,16 +547,230 @@ public final class BatchScanPipeline {
     return tree;
   }
 
-  private Uri createInboxTarget() throws PipelineException {
-    Uri tree = requireInboxTree();
-    boolean jpeg = settings.isJpeg();
-    String baseName =
-        InboxExporter.buildInboxBaseName(ExportPrefsHelper.getInboxFilenameTemplate(app));
+  private String newBaseName() {
+    return InboxExporter.buildInboxBaseName(ExportPrefsHelper.getInboxFilenameTemplate(app));
+  }
+
+  private Uri createInboxFile(String mime, String baseName, String extension)
+      throws PipelineException {
     Uri target =
-        InboxExporter.createFileInInbox(
-            app, tree, jpeg ? "image/jpeg" : "application/pdf", baseName, jpeg ? ".jpg" : ".pdf");
+        InboxExporter.createFileInInbox(app, requireInboxTree(), mime, baseName, extension);
     if (target == null) throw new PipelineException("cannot create inbox file", Reason.OTHER);
     return target;
+  }
+
+  /**
+   * Files and library entries created so far by one document export, so that a failure and an undo
+   * clean up the same way ({@link #unexport}).
+   */
+  private final class ExportBuilder {
+    private final List<Uri> uris = new ArrayList<>();
+    private final List<String> libraryIds = new ArrayList<>();
+
+    Uri createFile(String mime, String baseName, String extension) throws PipelineException {
+      Uri uri = createInboxFile(mime, baseName, extension);
+      uris.add(uri);
+      return uri;
+    }
+
+    /** Indexes an exported file in the library. */
+    void index(Uri uri, int pageCount, @Nullable String ocrText) {
+      String baseName = displayBaseName(uri);
+      libraryIds.add(
+          ScanLibraryIndexer.index(
+              app, scansRepository, baseName, pageCount, uri, ocrText, baseName));
+    }
+
+    /** Indexes the single exported file and returns the result. */
+    ExportHandle indexed(Uri uri, int pageCount, @Nullable String ocrText) {
+      index(uri, pageCount, ocrText);
+      return handle(pageCount);
+    }
+
+    ExportHandle handle(int pageCount) {
+      return new ExportHandle(
+          List.copyOf(uris), List.copyOf(libraryIds), displayName(uris.get(0)), pageCount);
+    }
+
+    /** What exists so far, for {@link #unexport}. */
+    ExportHandle partial() {
+      return new ExportHandle(List.copyOf(uris), List.copyOf(libraryIds), "", 0);
+    }
+  }
+
+  /** One page: unchanged single-page path, from the in-memory bitmap when still available. */
+  private ExportHandle exportSinglePage(Page page, ExportBuilder out) throws Exception {
+    boolean jpeg = settings.isJpeg();
+    Bitmap bmp = page.warped;
+    boolean owned = false;
+    if (bmp == null) {
+      bmp = decodePage(page);
+      owned = true;
+    }
+    try {
+      Uri uri =
+          out.createFile(
+              jpeg ? "image/jpeg" : "application/pdf", newBaseName(), jpeg ? ".jpg" : ".pdf");
+      uri = writeExport(bmp, page.words(), uri);
+      return out.indexed(uri, 1, page.ocrText());
+    } finally {
+      if (owned) recycle(bmp);
+    }
+  }
+
+  /**
+   * Several pages as one PDF. Mirrors the multi-page branch of {@code ExportFragment#createPdf}
+   * (~l.1672-1735) and its {@code SessionPageSource}; changes there must be mirrored here.
+   */
+  private ExportHandle exportPdf(List<Page> pages, ExportBuilder export) throws Exception {
+    final int n = pages.size();
+    PdfQualityPreset preset = ExportPrefsHelper.resolvePreset(app, n);
+    boolean[] grayBw =
+        ExportPrefsHelper.resolveGrayAndBwFlags(
+            app, preset.forceGrayscale, ExportPrefsHelper.isGrayscaleFromPdfMode(app));
+    DocumentCleanupMode cleanup = ExportPrefsHelper.resolveCleanupMode(app);
+    PageFormat pageFormat = ExportPrefsHelper.resolvePageFormat(app);
+    Uri target = export.createFile("application/pdf", newBaseName(), ".pdf");
+    // Pages are persisted baked (rotation 0): the stored page.jpg is what the export would decode.
+    PdfCreator.PageSource source =
+        new PdfCreator.PageSource() {
+          @Override
+          public int getPageCount() {
+            return n;
+          }
+
+          @Override
+          public Bitmap loadBitmap(int index) {
+            return decodePage(pages.get(index));
+          }
+
+          @Override
+          public File storedJpeg(int index) {
+            String path = pages.get(index).persisted.filePath();
+            return path != null ? new File(path) : null;
+          }
+
+          @Override
+          public List<RecognizedWord> loadWords(int index) {
+            return pages.get(index).words();
+          }
+        };
+    Uri out =
+        PdfCreator.createSearchablePdf(
+            app,
+            source,
+            target,
+            preset.jpegQuality,
+            grayBw[0],
+            grayBw[1],
+            preset.targetDpi,
+            (pageIndex, total) -> {},
+            pageFormat,
+            cleanup,
+            MultiColumnOcrPrefs.isEnabled(app));
+    if (out == null) throw new PipelineException("export failed", Reason.OTHER);
+    return export.indexed(out, n, joinedOcr(pages));
+  }
+
+  /**
+   * Several pages as one ZIP of JPEGs. Mirrors {@code ExportFragment#performJpegZipExport}
+   * (~l.2137+); changes there must be mirrored here.
+   */
+  private ExportHandle exportZip(List<Page> pages, ExportBuilder export) throws Exception {
+    final int n = pages.size();
+    JpegExportOptions options = jpegOptions();
+    Uri target = export.createFile("application/zip", newBaseName(), ".zip");
+    OutputStream os = app.getContentResolver().openOutputStream(target, "w");
+    if (os == null) throw new PipelineException("cannot open ZIP output", Reason.OTHER);
+    try (ZipOutputStream zos = new ZipOutputStream(os)) {
+      int idx = 1;
+      for (Page p : pages) {
+        String name = String.format(Locale.getDefault(), "page_%03d.jpg", idx);
+        Bitmap bmp = decodePage(p);
+        try {
+          zos.putNextEntry(new ZipEntry(name));
+          boolean ok = JpegExporter.exportToStream(app, bmp, options, zos);
+          zos.closeEntry();
+          if (!ok) throw new PipelineException("failed to encode " + name, Reason.OTHER);
+        } finally {
+          recycle(bmp);
+        }
+        idx++;
+      }
+      zos.finish();
+      zos.flush();
+    }
+    return export.indexed(target, n, joinedOcr(pages));
+  }
+
+  /** Several pages as one JPEG per page: {@code <base>_001.jpg}, {@code <base>_002.jpg}… */
+  private ExportHandle exportNumberedJpegs(List<Page> pages, ExportBuilder export)
+      throws Exception {
+    final String base =
+        InboxExporter.chooseSeriesBaseInInbox(
+            app, requireInboxTree(), newBaseName(), pages.size(), ".jpg");
+    final JpegExportOptions options = jpegOptions();
+    int idx = 1;
+    for (Page p : pages) {
+      Uri uri =
+          export.createFile("image/jpeg", String.format(Locale.ROOT, "%s_%03d", base, idx), ".jpg");
+      Bitmap bmp = decodePage(p);
+      try {
+        uri = writeJpeg(bmp, options, uri);
+      } finally {
+        recycle(bmp);
+      }
+      export.index(uri, 1, p.ocrText());
+      idx++;
+    }
+    return export.handle(pages.size());
+  }
+
+  /** Full-resolution page from its persisted {@code page.jpg}; the caller recycles it. */
+  private Bitmap decodePage(Page page) {
+    String path = page.persisted.filePath();
+    Bitmap b = path != null ? ImageDecodeUtils.decodeFull(path) : null;
+    if (b == null) throw new IllegalStateException("cannot decode page " + page.scanId());
+    return b;
+  }
+
+  /** Page OCR texts joined by a blank line; {@code null} when no page has text. */
+  @Nullable
+  private static String joinedOcr(List<Page> pages) {
+    StringBuilder sb = new StringBuilder();
+    for (Page p : pages) {
+      String text = p.ocrText();
+      if (text == null || text.isBlank()) continue;
+      if (sb.length() > 0) sb.append("\n\n");
+      sb.append(text);
+    }
+    return sb.length() > 0 ? sb.toString() : null;
+  }
+
+  private JpegExportOptions jpegOptions() {
+    JpegExportOptions options = new JpegExportOptions();
+    options.mode = ExportPrefsHelper.resolveJpegMode(app);
+    options.forceGrayscaleJpeg = ExportPrefsHelper.isJpegOutputGrayscale(app);
+    options.cleanupMode = ExportPrefsHelper.resolveCleanupMode(app);
+    return options;
+  }
+
+  private Uri writeJpeg(Bitmap bmp, JpegExportOptions options, Uri target)
+      throws PipelineException {
+    Uri out = JpegExporter.export(app, bmp, options, target);
+    if (out == null) throw new PipelineException("export failed", Reason.OTHER);
+    return out;
+  }
+
+  private String displayName(Uri uri) {
+    String name = FileUtils.getDisplayNameFromUri(app, uri);
+    return name == null || name.isEmpty() ? "scan" : name;
+  }
+
+  private String displayBaseName(Uri uri) {
+    String name = displayName(uri);
+    int dot = name.lastIndexOf('.');
+    return dot > 0 ? name.substring(0, dot) : name;
   }
 
   /**
@@ -431,11 +783,7 @@ public final class BatchScanPipeline {
     boolean jpeg = settings.isJpeg();
     Uri out;
     if (jpeg) {
-      JpegExportOptions options = new JpegExportOptions();
-      options.mode = ExportPrefsHelper.resolveJpegMode(app);
-      options.forceGrayscaleJpeg = ExportPrefsHelper.isJpegOutputGrayscale(app);
-      options.cleanupMode = ExportPrefsHelper.resolveCleanupMode(app);
-      out = JpegExporter.export(app, bmp, options, target);
+      out = JpegExporter.export(app, bmp, jpegOptions(), target);
     } else {
       PdfQualityPreset preset = ExportPrefsHelper.resolvePreset(app, 1);
       boolean[] grayBw =
@@ -459,18 +807,6 @@ public final class BatchScanPipeline {
     }
     if (out == null) throw new PipelineException("export failed", Reason.OTHER);
     return out;
-  }
-
-  private String displayBaseName(Uri uri) {
-    String name = FileUtils.getDisplayNameFromUri(app, uri);
-    if (name == null || name.isEmpty()) return "scan";
-    int dot = name.lastIndexOf('.');
-    return dot > 0 ? name.substring(0, dot) : name;
-  }
-
-  private void cleanupPartial(@Nullable String scanId, @Nullable Uri exportUri) {
-    if (scanId != null) RegistryCleaner.removeEntryAndFiles(app, scanId);
-    deleteDocument(exportUri);
   }
 
   private static void quietly(String what, ThrowingRunnable r) {

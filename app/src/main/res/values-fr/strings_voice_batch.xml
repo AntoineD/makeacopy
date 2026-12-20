@@ -3,7 +3,7 @@
     <string name="batch_scan_cd">Mode série vocal</string>
     <string name="batch_title">Scan en série vocal</string>
     <string name="batch_status_loading">Chargement du modèle vocal…</string>
-    <string name="batch_status_listening">À l\'écoute : dites \"scan\"</string>
+    <string name="batch_status_listening">À l\'écoute : dites « scan » ou « suite »</string>
     <string name="batch_status_paused">En pause : dites \"reprends\"</string>
     <string name="batch_status_capturing">Capture…</string>
     <string name="batch_status_processing">Traitement : %1$d</string>
@@ -12,7 +12,7 @@
     <string name="batch_last_no_document">aucun document trouvé</string>
     <string name="batch_last_no_framing">aucun cadrage mémorisé — utilisez « Mémoriser le cadrage » dans les réglages</string>
     <string name="batch_last_failed">Échec : %1$s</string>
-    <string name="batch_last_undone">Dernier scan supprimé</string>
+    <string name="batch_last_undone">Dernière page supprimée</string>
     <string name="batch_nothing_to_undo">Rien à annuler</string>
     <string name="batch_need_inbox">Choisissez d\'abord un dossier de destination (réglages)</string>
     <string name="batch_need_permissions">Les autorisations caméra et micro sont nécessaires</string>
@@ -33,7 +33,6 @@
     <string name="batch_inbox_current">Dossier de destination : %1$s</string>
     <string name="batch_inbox_none">Aucun dossier de destination choisi</string>
     <string name="batch_choose_inbox">Choisir le dossier de destination</string>
-    <string name="batch_last_replaced">Remplacée : %1$s</string>
     <string name="batch_last_failed_kept">Échec (%1$s) — page précédente conservée</string>
     <string name="batch_model_missing">Modèle vocal absent de cette version</string>
     <string name="batch_framing_title">Ajuster le cadrage</string>
@@ -48,4 +47,13 @@
     <string name="batch_reason_camera_not_ready">caméra pas prête</string>
     <string name="batch_framing_capture_failed">Échec de la capture, cadrage non mémorisé</string>
     <string name="batch_mic_denied">Micro refusé — utilisez le bouton Scan</string>
+    <string name="batch_next_page">Page suivante</string>
+    <string name="batch_document_page">Document %1$d · page %2$d</string>
+    <string name="batch_page_saved">Page %1$d enregistrée (document en cours)</string>
+    <string name="batch_page_replaced">Page %1$d remplacée (document en cours)</string>
+    <string name="batch_exported">Exporté : %1$s (%2$d pages)</string>
+    <string name="batch_export_failed">Échec de l\'export du document : %1$s</string>
+    <string name="batch_jpeg_multipage">Documents JPEG de plusieurs pages</string>
+    <string name="batch_jpeg_multipage_numbered">Un fichier JPEG par page</string>
+    <string name="batch_jpeg_multipage_zip">Archive ZIP</string>
 </resources>

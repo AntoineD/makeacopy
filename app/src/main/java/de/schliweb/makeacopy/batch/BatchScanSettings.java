@@ -24,11 +24,22 @@ public final class BatchScanSettings {
     FIXED
   }
 
+  /** How a multi-page document is written when the format is JPEG. */
+  public enum JpegMultiPage {
+    /** One JPEG per page, {@code <base>_001.jpg}, {@code <base>_002.jpg}… */
+    NUMBERED,
+    /** One ZIP archive with a JPEG per page. */
+    ZIP,
+    /** One PDF (as with the PDF format). */
+    PDF
+  }
+
   private static final String PREFS = SettingsCatalog.PREFS_VOICE_BATCH;
   private static final String KEY_CROP_MODE = "crop_mode";
   private static final String KEY_FIXED_CORNERS = "fixed_corners";
   private static final String KEY_OCR = "ocr";
   private static final String KEY_JPEG = "jpeg";
+  private static final String KEY_JPEG_MULTIPAGE = "jpeg_multipage";
 
   private final SharedPreferences prefs;
 
@@ -62,6 +73,19 @@ public final class BatchScanSettings {
 
   public void setJpeg(boolean jpeg) {
     prefs.edit().putBoolean(KEY_JPEG, jpeg).apply();
+  }
+
+  public JpegMultiPage getJpegMultiPage() {
+    try {
+      return JpegMultiPage.valueOf(
+          prefs.getString(KEY_JPEG_MULTIPAGE, JpegMultiPage.NUMBERED.name()));
+    } catch (IllegalArgumentException e) {
+      return JpegMultiPage.NUMBERED;
+    }
+  }
+
+  public void setJpegMultiPage(JpegMultiPage mode) {
+    prefs.edit().putString(KEY_JPEG_MULTIPAGE, mode.name()).apply();
   }
 
   /** Normalized (0..1) corners TL, TR, BR, BL as {@code [4][2]}, or {@code null} if not set. */
