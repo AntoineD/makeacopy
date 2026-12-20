@@ -250,12 +250,14 @@ public class BatchDocumentStackTest {
   }
 
   @Test
-  public void refaisAfterUndoReopensPreviousDocumentAndAppends() {
+  public void refaisAfterUndoReopeningPreviousDocumentStartsANewOne() {
     save(Request.SCAN, "a");
     save(Request.SCAN, "b");
-    stack.undo(); // "a" document reopened
-    assertEquals(Kind.APPEND, stack.plan(Request.REFAIS));
-    assertEquals(List.of("a", "a2"), save(Request.REFAIS, "a2").current().pages());
+    stack.undo(); // "a" document reopened, "b" was the first page of its document
+    assertEquals(Kind.NEW, stack.plan(Request.REFAIS));
+    Commit<String, String> c = save(Request.REFAIS, "b2");
+    assertEquals(List.of("a"), c.closed().pages());
+    assertEquals(List.of("b2"), c.current().pages());
   }
 
   @Test
@@ -323,5 +325,69 @@ public class BatchDocumentStackTest {
     // closed again by the next document: pending again
     Commit<String, String> c3 = save(Request.SCAN, "c");
     assertEquals(List.of(c3.closed()), stack.pendingExports());
+  }
+
+  @Test
+  public void refaisAfterUndoOfFirstPageStartsItsDocumentAgain() {
+    save(Request.SCAN, "a1");
+    save(Request.SUITE, "a2");
+    save(Request.SCAN, "b1");
+    assertEquals(UndoKind.REMOVED, stack.undo().kind());
+    assertEquals(Kind.NEW, stack.plan(Request.REFAIS));
+    Commit<String, String> c = save(Request.REFAIS, "b1bis");
+    assertEquals(List.of("a1", "a2"), c.closed().pages());
+    assertEquals(List.of("b1bis"), c.current().pages());
+    assertEquals(2, stack.documentNumber());
+  }
+
+  @Test
+  public void refaisAfterUndoOfLaterPageAppends() {
+    save(Request.SCAN, "a1");
+    save(Request.SUITE, "a2");
+    save(Request.SUITE, "a3");
+    assertEquals(UndoKind.REMOVED, stack.undo().kind());
+    assertEquals(Kind.APPEND, stack.plan(Request.REFAIS));
+    Commit<String, String> c = save(Request.REFAIS, "a3bis");
+    assertEquals(List.of("a1", "a2", "a3bis"), c.current().pages());
+  }
+
+  @Test
+  public void refaisAfterUndoOfOnlyPageIsNew() {
+    save(Request.SCAN, "a1");
+    assertEquals(UndoKind.REMOVED, stack.undo().kind());
+    assertEquals(Kind.NEW, stack.plan(Request.REFAIS));
+  }
+
+  @Test
+  public void unexportedDocumentsCoverOpenAndClosedWithoutHandle() {
+    assertTrue(stack.unexportedDocuments().isEmpty());
+    Commit<String, String> c1 = save(Request.SCAN, "a");
+    assertEquals(1, stack.unexportedDocuments().size());
+    Commit<String, String> c2 = save(Request.SCAN, "b");
+    assertEquals(2, stack.unexportedDocuments().size());
+    c2.closed().setHandle("h");
+    List<Document<String, String>> u = stack.unexportedDocuments();
+    assertEquals(1, u.size());
+    assertEquals(List.of("b"), u.get(0).pages());
+    stack.closeOpen();
+    assertEquals(1, stack.unexportedDocuments().size());
+    stack.unexportedDocuments().get(0).setHandle("h2");
+    assertTrue(stack.unexportedDocuments().isEmpty());
+    assertSame(c1.current(), c2.closed());
+  }
+
+  @Test
+  public void undoReopeningADocumentMakesItUnexportedAgain() {
+    Commit<String, String> c1 = save(Request.SCAN, "a");
+    Commit<String, String> c2 = save(Request.SCAN, "b");
+    c2.closed().setHandle("h");
+    assertEquals(1, stack.unexportedDocuments().size());
+    stack.undo();
+    assertEquals(List.of(List.of("a")), pagesOf(stack.unexportedDocuments()));
+    assertNull(c1.current().handle());
+  }
+
+  private static List<List<String>> pagesOf(List<Document<String, String>> docs) {
+    return docs.stream().map(Document::pages).toList();
   }
 }

@@ -56,4 +56,8 @@
     <string name="batch_jpeg_multipage">Multi-page JPEG documents</string>
     <string name="batch_jpeg_multipage_numbered">One JPEG file per page</string>
     <string name="batch_jpeg_multipage_zip">ZIP archive</string>
+    <string name="batch_status_exit_after_capture">Leaving after the capture…</string>
+    <string name="batch_unexport_failed">Previous file of the reopened document could not be deleted: %1$s</string>
+    <string name="batch_recovered">Documents recovered and exported: %1$d</string>
+    <string name="batch_recovery_failed">Documents not exported (retry at next launch): %1$d</string>
 </resources>

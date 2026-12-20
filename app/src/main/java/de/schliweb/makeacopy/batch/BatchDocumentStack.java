@@ -122,6 +122,8 @@ public final class BatchDocumentStack<P, H> {
   private Kind lastFailedKind = Kind.NEW;
   // Only the last document can be open.
   private boolean lastOpen;
+  // Set by undo(): the removed page was the first of its document (the document was dropped).
+  private boolean undoneFirstPage;
 
   // ---- planning ----
 
@@ -137,7 +139,11 @@ public final class BatchDocumentStack<P, H> {
           case FAILED:
           case ARMED:
             return normalize(lastFailedKind);
-          default: // right after "annule", or nothing yet: as "suite"
+          case UNDONE:
+            // The undone page started a document that was dropped (undo reopened the previous
+            // one): the retake starts that document again instead of growing the previous one.
+            return undoneFirstPage ? Kind.NEW : normalize(Kind.APPEND);
+          default: // nothing yet: as "suite"
             return normalize(Kind.APPEND);
         }
       default: // SUITE
@@ -216,6 +222,7 @@ public final class BatchDocumentStack<P, H> {
     // The last document is always open here: only closeOpen() closes it, when leaving the screen.
     Document<P, H> doc = documents.get(documents.size() - 1);
     P removed = doc.pages.remove(doc.pages.size() - 1);
+    undoneFirstPage = doc.pages.isEmpty();
     if (doc.pages.isEmpty()) {
       documents.remove(documents.size() - 1);
       lastOpen = !documents.isEmpty();
@@ -250,6 +257,18 @@ public final class BatchDocumentStack<P, H> {
       if (d.handle == null) pending.add(d);
     }
     return pending;
+  }
+
+  /**
+   * All documents of this session not exported (no handle), oldest first: the open one (also one
+   * reopened by undo) and {@link #pendingExports()}. What the recovery journal has to mirror.
+   */
+  public List<Document<P, H>> unexportedDocuments() {
+    List<Document<P, H>> list = new ArrayList<>();
+    for (Document<P, H> d : documents) {
+      if (d.handle == null && !d.pages.isEmpty()) list.add(d);
+    }
+    return list;
   }
 
   // ---- state for the UI ----

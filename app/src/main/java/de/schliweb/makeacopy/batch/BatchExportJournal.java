@@ -1,0 +1,221 @@
+/*
+ * Copyright 2026 Christian Kierdorf
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ */
+package de.schliweb.makeacopy.batch;
+
+import android.util.Log;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+/**
+ * Recovery journal of the voice batch scan mode: the documents (ordered lists of page scan ids)
+ * whose pages are saved in the registry but which are not exported yet. It lets the next start
+ * export what was lost when Android killed the process or an export failed. Persisted as one
+ * atomically written JSON file; a missing or corrupted file reads as empty.
+ *
+ * <p>Not thread-safe: use from the single processing (executor) thread only. The (de)serialization
+ * and {@link #recover} are pure Java.
+ */
+public final class BatchExportJournal {
+
+  private static final String TAG = "BatchExportJournal";
+  private static final Gson GSON = new Gson();
+  private static final TypeToken<List<List<String>>> TYPE = new TypeToken<>() {};
+
+  private final File file;
+
+  /**
+   * @param file the journal file; its directory is created on demand
+   */
+  public BatchExportJournal(@NonNull File file) {
+    this.file = file;
+  }
+
+  /** The journal of the app, {@code <filesDir>/batch/pending_documents.json}. */
+  public static BatchExportJournal forFilesDir(@NonNull File filesDir) {
+    return new BatchExportJournal(new File(new File(filesDir, "batch"), "pending_documents.json"));
+  }
+
+  // ---- file ----
+
+  /** The documents in the file; empty if it is missing or unreadable. */
+  @NonNull
+  public List<List<String>> load() {
+    if (!file.isFile()) return new ArrayList<>();
+    try {
+      return parse(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+    } catch (IOException e) {
+      Log.w(TAG, "cannot read journal", e);
+      return new ArrayList<>();
+    }
+  }
+
+  /** Replaces the content (atomically); an empty list removes the file. Never throws. */
+  public void save(@NonNull List<List<String>> documents) {
+    try {
+      List<List<String>> clean = sanitize(documents);
+      if (clean.isEmpty()) {
+        if (file.exists() && !file.delete()) writeAtomically("[]");
+        return;
+      }
+      writeAtomically(serialize(clean));
+    } catch (Throwable t) {
+      Log.w(TAG, "cannot write journal", t);
+    }
+  }
+
+  private void writeAtomically(String json) throws IOException {
+    File dir = file.getParentFile();
+    if (dir != null && !dir.exists()) {
+      //noinspection ResultOfMethodCallIgnored
+      dir.mkdirs();
+    }
+    File tmp = new File(dir, file.getName() + ".tmp");
+    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+      fos.write(json.getBytes(StandardCharsets.UTF_8));
+      fos.flush();
+      try {
+        fos.getFD().sync();
+      } catch (Throwable ignore) {
+        // Best-effort; failure is non-critical
+      }
+    }
+    if (file.exists() && !file.delete()) {
+      Log.w(TAG, "writeAtomically: failed to delete old journal, attempting overwrite via rename");
+    }
+    if (!tmp.renameTo(file)) {
+      try (FileChannel in = new FileInputStream(tmp).getChannel();
+          FileChannel out = new FileOutputStream(file).getChannel()) {
+        long size = in.size();
+        long pos = 0;
+        while (pos < size) {
+          pos += out.transferFrom(in, pos, size - pos);
+        }
+        out.force(true);
+      }
+      //noinspection ResultOfMethodCallIgnored
+      tmp.delete();
+    }
+  }
+
+  // ---- pure parts ----
+
+  /** JSON of the documents (see {@link #sanitize}). */
+  @NonNull
+  static String serialize(@NonNull List<List<String>> documents) {
+    return GSON.toJson(sanitize(documents), TYPE.getType());
+  }
+
+  /** The documents of a JSON text; empty for {@code null}, blank or corrupted text. */
+  @NonNull
+  static List<List<String>> parse(@Nullable String json) {
+    if (json == null || json.isBlank()) return new ArrayList<>();
+    try {
+      List<List<String>> parsed = GSON.fromJson(json, TYPE.getType());
+      return parsed == null ? new ArrayList<>() : sanitize(parsed);
+    } catch (Exception e) {
+      Log.w(TAG, "corrupted journal ignored", e);
+      return new ArrayList<>();
+    }
+  }
+
+  /** Copy without {@code null} / blank ids and without documents left with no page. */
+  @NonNull
+  static List<List<String>> sanitize(@NonNull List<List<String>> documents) {
+    List<List<String>> out = new ArrayList<>();
+    for (List<String> doc : documents) {
+      if (doc == null) continue;
+      List<String> ids = new ArrayList<>();
+      for (String id : doc) {
+        if (id != null && !id.isBlank()) ids.add(id);
+      }
+      if (!ids.isEmpty()) out.add(ids);
+    }
+    return out;
+  }
+
+  /** The failed documents so far followed by the documents from index {@code next} on. */
+  private static List<List<String>> stillPending(
+      List<List<String>> failed, List<List<String>> todo, int next) {
+    List<List<String>> pending = new ArrayList<>(failed);
+    pending.addAll(todo.subList(next, todo.size()));
+    return pending;
+  }
+
+  /**
+   * What {@link #recover} did.
+   *
+   * @param recovered documents exported
+   * @param failed documents whose export failed
+   * @param remaining the journal to keep: the failed documents, reduced to the pages still known
+   */
+  public record Recovery(int recovered, int failed, List<List<String>> remaining) {}
+
+  /**
+   * Exports the documents of a journal. Pages are looked up with {@code resolve} ({@code null}:
+   * gone, skipped); a document with no page left is dropped; {@code export} returns whether the
+   * export succeeded. After each document {@code onProgress} gets what is still to recover (the
+   * failed documents so far, then the ones not processed yet), to persist it at once.
+   */
+  public static <P> Recovery recover(
+      @NonNull List<List<String>> documents,
+      @NonNull Function<String, P> resolve,
+      @NonNull Predicate<List<P>> export,
+      @NonNull Consumer<List<List<String>>> onProgress) {
+    int recovered = 0;
+    int failed = 0;
+    List<List<String>> remaining = new ArrayList<>();
+    List<List<String>> todo = sanitize(documents);
+    for (int i = 0; i < todo.size(); i++) {
+      List<String> ids = todo.get(i);
+      List<P> pages = new ArrayList<>();
+      List<String> known = new ArrayList<>();
+      for (String id : ids) {
+        P page = resolve.apply(id);
+        if (page != null) {
+          pages.add(page);
+          known.add(id);
+        }
+      }
+      if (pages.isEmpty()) {
+        onProgress.accept(stillPending(remaining, todo, i + 1));
+        continue;
+      }
+      boolean ok;
+      try {
+        ok = export.test(pages);
+      } catch (RuntimeException e) {
+        Log.w(TAG, "recovery export failed", e);
+        ok = false;
+      }
+      if (ok) {
+        recovered++;
+      } else {
+        failed++;
+        remaining.add(known);
+      }
+      onProgress.accept(stillPending(remaining, todo, i + 1));
+    }
+    return new Recovery(recovered, failed, remaining);
+  }
+}
