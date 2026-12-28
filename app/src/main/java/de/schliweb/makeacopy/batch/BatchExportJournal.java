@@ -100,9 +100,8 @@ public final class BatchExportJournal {
         // Best-effort; failure is non-critical
       }
     }
-    if (file.exists() && !file.delete()) {
-      Log.w(TAG, "writeAtomically: failed to delete old journal, attempting overwrite via rename");
-    }
+    // rename(2) replaces the old journal atomically; deleting it first would lose the pending
+    // documents if the process died in between
     if (!tmp.renameTo(file)) {
       try (FileChannel in = new FileInputStream(tmp).getChannel();
           FileChannel out = new FileOutputStream(file).getChannel()) {

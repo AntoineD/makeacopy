@@ -12,6 +12,7 @@ package de.schliweb.makeacopy.batch;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
 
 import java.io.File;
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -74,11 +76,104 @@ public class BatchExportJournalTest {
     assertTrue(j.load().isEmpty());
   }
 
+  /** Deleting first would lose the pending documents if the process died before the rename. */
+  @Test
+  public void replacingNeverDeletesTheOldJournal() {
+    int[] deletions = {0};
+    File f =
+        new File(tmp.getRoot(), "pending.json") {
+          @Override
+          public boolean delete() {
+            deletions[0]++;
+            return super.delete();
+          }
+        };
+    BatchExportJournal j = new BatchExportJournal(f);
+    j.save(docs());
+    j.save(List.of(List.of("z")));
+    assertEquals(0, deletions[0]);
+    assertEquals(List.of(List.of("z")), j.load());
+    assertFalse(new File(tmp.getRoot(), "pending.json.tmp").exists());
+  }
+
   @Test
   public void corruptedFileLoadsEmpty() throws IOException {
     File f = tmp.newFile("pending.json");
     Files.write(f.toPath(), "[[\"a\"".getBytes(StandardCharsets.UTF_8));
     assertTrue(new BatchExportJournal(f).load().isEmpty());
+  }
+
+  @Test
+  public void forFilesDirUsesBatchSubfolder() {
+    File filesDir = tmp.getRoot();
+    BatchExportJournal.forFilesDir(filesDir).save(docs());
+    File expected = new File(filesDir, "batch/pending_documents.json");
+    assertTrue(expected.isFile());
+    assertEquals(docs(), new BatchExportJournal(expected).load());
+  }
+
+  @Test
+  public void unreadableFileLoadsEmpty() throws IOException {
+    File f = tmp.newFile("pending.json");
+    BatchExportJournal j = new BatchExportJournal(f);
+    j.save(docs());
+    assertTrue(f.setReadable(false));
+    try {
+      assumeFalse(f.canRead()); // root reads anything
+      assertTrue(j.load().isEmpty());
+    } finally {
+      f.setReadable(true);
+    }
+  }
+
+  /**
+   * A journal and its ".tmp" in a directory made read-only: both can be rewritten, but neither
+   * delete nor rename works. Runs {@code body} and restores the permissions.
+   */
+  private void withReadOnlyDir(Consumer<BatchExportJournal> body) throws IOException {
+    File dir = tmp.newFolder("ro");
+    File f = new File(dir, "pending.json");
+    BatchExportJournal j = new BatchExportJournal(f);
+    j.save(List.of(List.of("old-and-much-longer-than-the-new-content")));
+    Files.write(new File(dir, "pending.json.tmp").toPath(), new byte[0]);
+    assertTrue(dir.setWritable(false));
+    try {
+      assumeFalse(dir.canWrite()); // root writes anything
+      body.accept(j);
+      assertTrue(f.isFile());
+    } finally {
+      dir.setWritable(true);
+    }
+  }
+
+  @Test
+  public void saveFallsBackToCopyWhenDeleteAndRenameFail() throws IOException {
+    withReadOnlyDir(
+        j -> {
+          j.save(docs());
+          assertEquals(docs(), j.load());
+        });
+  }
+
+  @Test
+  public void savingEmptyWhenFileCannotBeDeletedLoadsEmpty() throws IOException {
+    withReadOnlyDir(
+        j -> {
+          j.save(List.of());
+          assertTrue(j.load().isEmpty());
+        });
+  }
+
+  @Test
+  public void saveNeverThrowsWhenTargetCannotBeWritten() throws IOException {
+    File target = tmp.newFolder("pending.json");
+    File child = new File(target, "child");
+    assertTrue(child.createNewFile());
+    BatchExportJournal j = new BatchExportJournal(target);
+    j.save(docs());
+    j.save(List.of());
+    assertTrue(child.isFile());
+    assertTrue(j.load().isEmpty());
   }
 
   @Test

@@ -20,5 +20,16 @@
             android:exported="true"
             android:grantUriPermissions="true"
             tools:ignore="ExportedContentProvider" />
+        <!-- Test-only SAF tree used as inbox folder by BatchScanPipelineInstrumentedTest. The
+             write permission makes the provider record the tree grant it gives the app under
+             test, which is what DocumentFile.canWrite() checks; reading stays open so that the
+             app can reach the provider to ask for that grant. -->
+        <provider
+            android:name="de.schliweb.makeacopy.batch.FakeInboxDocumentsProvider"
+            android:authorities="de.schliweb.makeacopy.test.fakeinbox.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:writePermission="android.permission.MANAGE_DOCUMENTS"
+            tools:ignore="ExportedContentProvider" />
     </application>
 </manifest>
