@@ -64,7 +64,6 @@ import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.fragment.app.Fragment;
-import androidx.fragment.app.FragmentManager;
 import androidx.navigation.fragment.NavHostFragment;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -86,10 +85,8 @@ import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
 import de.schliweb.makeacopy.ui.camera.CameraFragment;
 import de.schliweb.makeacopy.ui.camera.FocusRingView;
 import de.schliweb.makeacopy.ui.camera.SavedCameraZoom;
-import de.schliweb.makeacopy.ui.export.ExportOptionsPanel;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
-import de.schliweb.makeacopy.ui.options.OptionsDialogFragment;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.ui.HapticsUtils;
 import de.schliweb.makeacopy.utils.ui.ScreenProtection;
@@ -154,13 +151,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private float zoomRatio = 1f; // effective zoom of the bound camera (as chosen on camera screen)
   // Name of the destination folder for the summary line; null if none is usable
   @Nullable private String folderName;
-  private final FragmentManager.FragmentLifecycleCallbacks optionsWatcher =
-      new FragmentManager.FragmentLifecycleCallbacks() {
-        @Override
-        public void onFragmentDetached(@NonNull FragmentManager fm, @NonNull Fragment f) {
-          if (f instanceof OptionsDialogFragment) onOptionsClosed();
-        }
-      };
   // Live document detection overlay (mirrors CameraFragment's analysis; always on in batch mode).
   @Nullable private LiveCornerAnalyzer liveAnalyzer;
   @Nullable private CameraCornersOverlay cornersOverlay;
@@ -269,7 +259,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     pagesView = view.findViewById(R.id.batch_pages);
     lastView = view.findViewById(R.id.batch_last);
     summaryView = view.findViewById(R.id.batch_summary);
-    getParentFragmentManager().registerFragmentLifecycleCallbacks(optionsWatcher, false);
     scanButton = view.findViewById(R.id.batch_button_scan);
     nextPageButton = view.findViewById(R.id.batch_button_next_page);
     detectionPreview = view.findViewById(R.id.batch_detection_preview);
@@ -320,7 +309,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onDestroyView() {
     requireActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-    getParentFragmentManager().unregisterFragmentLifecycleCallbacks(optionsWatcher);
     // Only view-related callbacks; posted result runnables do their bookkeeping regardless.
     main.removeCallbacks(hideDetectionPreview);
     if (detectionPreview != null) detectionPreview.clear();
@@ -1269,7 +1257,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     View v = getLayoutInflater().inflate(R.layout.dialog_batch_settings, null);
     RadioGroup rgCrop = v.findViewById(R.id.batch_rg_crop);
     Button memorize = v.findViewById(R.id.batch_btn_memorize);
-    Button appOptions = v.findViewById(R.id.batch_btn_app_options);
 
     ((RadioButton) v.findViewById(R.id.batch_rb_crop_auto))
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.AUTO);
@@ -1294,11 +1281,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           updateUi();
         });
     memorize.setOnClickListener(x -> memorizeFraming());
-    appOptions.setOnClickListener(
-        x -> {
-          if (settingsDialog != null) settingsDialog.dismiss();
-          OptionsDialogFragment.show(getParentFragmentManager());
-        });
 
     settingsDialog =
         new MaterialAlertDialogBuilder(requireContext())
@@ -1307,19 +1289,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener(d -> settingsDialog = null)
             .show();
-  }
-
-  /** Main thread: the options dialog is gone (confirmed or not). */
-  private void onOptionsClosed() {
-    // The dialog sends results on every confirm and nobody in batch mode consumes them; kept by
-    // the FragmentManager they would reach the camera or export screen later, stale (see
-    // ExportFragment#openExportOptions). The dialog is detached after it has sent them.
-    getParentFragmentManager().clearFragmentResult(OptionsDialogFragment.REQUEST_KEY);
-    getParentFragmentManager().clearFragmentResult(ExportOptionsPanel.REQUEST_KEY);
-    if (!isViewAlive()) return;
-    refreshFolderName();
-    if (isResumed()) startVoiceIfReady();
-    updateUi();
   }
 
   /** Queries the folder's document provider: not to be called on every UI update. */

@@ -76,18 +76,5 @@
 
             </RadioGroup>
         </LinearLayout>
-
-        <Button
-                android:id="@+id/batch_btn_app_options"
-                style="@style/Widget.MakeACopy.Button.Tonal"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/batch_app_options"/>
-
-        <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/batch_app_options_hint"/>
     </LinearLayout>
 </ScrollView>
