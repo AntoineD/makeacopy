@@ -28,12 +28,20 @@ import de.schliweb.makeacopy.utils.image.ImageOps;
  * Corner detection chain of the crop screen, shared by the batch pipeline and the framing editor:
  * downscale to {@link ImageOps#DETECTION_MAX_EDGE} → DocQuad → scale back → clamp → validity check
  * → edge-snap refinement on the full-resolution bitmap. Mirrors {@code
- * TrapezoidSelectionView.detectCornersWithBudget}; keep in sync. Blocking; call off the main
- * thread.
+ * TrapezoidSelectionView.detectCornersWithBudget}; keep in sync. Unlike there, an unsure detection
+ * is dropped. Blocking; call off the main thread.
  */
 public final class BatchCornerDetector {
 
   private static final String TAG = "BatchCornerDetector";
+
+  /**
+   * Below this DocQuad confidence a detection counts as "no document". On an image without a page
+   * the model still returns a quad, at a confidence of about 0; the crop screen shows it for
+   * correction, batch mode would crop with it unseen. Same value as the live outline ({@code
+   * ThrottledDocQuadLiveDetector.MIN_LIVE_CONFIDENCE}); keep in sync.
+   */
+  static final double MIN_CONFIDENCE = 0.1;
 
   /** Optional per-stage timings (ms) filled by {@link #detect(Bitmap, Bitmap, float, Timings)}. */
   public static final class Timings {
@@ -47,6 +55,11 @@ public final class BatchCornerDetector {
   public BatchCornerDetector(@NonNull Context ctx, @NonNull DocQuadRunner docQuadRunner) {
     this.app = ctx.getApplicationContext();
     this.docQuadRunner = docQuadRunner;
+  }
+
+  /** True if the detection's confidence is known and below {@link #MIN_CONFIDENCE}. */
+  static boolean isUnsure(@NonNull DetectionResult r) {
+    return r.confidence != null && r.confidence < MIN_CONFIDENCE;
   }
 
   /**
@@ -102,6 +115,10 @@ public final class BatchCornerDetector {
         if (t != null) t.docQuadMs = SystemClock.elapsedRealtime() - t0;
       }
       if (r == null || !r.success) return null;
+      if (isUnsure(r)) {
+        Log.i(TAG, "detection ignored, confidence " + r.confidence);
+        return null;
+      }
       Point[] corners = TrapezoidSelectionView.pointsFromDetectionResult(r);
       if (corners == null) return null;
       TrapezoidSelectionView.scaleImageQuadToOriginal(corners, scale);

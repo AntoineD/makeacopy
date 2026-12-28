@@ -23,6 +23,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
@@ -30,6 +31,8 @@ import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.tom_roush.pdfbox.pdmodel.PDDocument;
+import com.tom_roush.pdfbox.text.PDFTextStripper;
 import de.schliweb.makeacopy.data.CompletedScansRegistry;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScanEntity;
@@ -39,9 +42,13 @@ import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.corners.DocQuadDetector;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.settings.SettingsCatalog;
+import de.schliweb.makeacopy.testutil.PdfBoxTesting;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
+import de.schliweb.makeacopy.utils.export.ScanPersister;
 import de.schliweb.makeacopy.utils.geom.Point;
+import de.schliweb.makeacopy.utils.ocr.PageOcrFiles;
+import de.schliweb.makeacopy.utils.ocr.RecognizedWord;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -56,6 +63,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.junit.After;
@@ -65,8 +73,8 @@ import org.junit.runner.RunWith;
 
 /**
  * The batch pipeline on a fake SAF inbox ({@link FakeInboxDocumentsProvider}). Pages are synthetic:
- * one colour per page, which identifies it in the exported files. Only the AUTO smoke test and the
- * OCR test run a model.
+ * one colour per page, which identifies it in the exported files. Only the AUTO tests with a real
+ * runner and the OCR test run a model.
  */
 @RunWith(AndroidJUnit4.class)
 public class BatchScanPipelineInstrumentedTest {
@@ -125,6 +133,8 @@ public class BatchScanPipelineInstrumentedTest {
         if (!formerScanIds.contains(id)) RegistryCleaner.removeEntryAndFiles(context, id);
       }
       for (String id : library.indexedIds) {
+        // the library's OCR text is in scans/<id>/
+        RegistryCleaner.removeEntryAndFiles(context, id);
         new File(context.getFilesDir(), "scans_covers/" + id + ".jpg").delete();
       }
       for (File f : captures) f.delete();
@@ -480,36 +490,157 @@ public class BatchScanPipelineInstrumentedTest {
     assertPdf(inbox().values().iterator().next(), Color.WHITE);
   }
 
+  // ---- OCR result read back from disk ----
+
+  @Test
+  public void exportedAgainKeepsTheTextLayer() throws Exception {
+    List<BatchScanPipeline.Page> pages = new ArrayList<>();
+    String[][] texts = {{"Alpha", "bravo"}, {"Charlie", "delta"}};
+    int[] colors = {RED, GREEN};
+    for (int i = 0; i < 2; i++) {
+      String text = String.join(" ", texts[i]);
+      List<RecognizedWord> words = words(texts[i]);
+      // as processPage: persisted, and in memory until the first export
+      pages.add(
+          new BatchScanPipeline.Page(persist(colors[i], text, words), text, words, null));
+    }
+
+    BatchScanPipeline.ExportHandle first = pipeline.exportDocument(pages);
+    assertPdfText(inbox().get(first.displayName()), "Alphabravo", "Charliedelta");
+    assertTrue(pipeline.unexport(first));
+
+    // the successful export released the OCR: it now comes from the persisted files
+    BatchScanPipeline.ExportHandle second = pipeline.exportDocument(pages);
+
+    assertPdf(inbox().get(second.displayName()), RED, GREEN);
+    assertPdfText(inbox().get(second.displayName()), "Alphabravo", "Charliedelta");
+    assertLibraryText(second, "Alpha bravo\n\nCharlie delta");
+  }
+
+  @Test
+  public void recoveredPagesKeepTheTextLayer() throws Exception {
+    exportOption("include_ocr", true);
+    CompletedScan one = persist(RED, "Alpha bravo", words("Alpha", "bravo"));
+    CompletedScan two = persist(GREEN, "Charlie delta", words("Charlie", "delta"));
+
+    BatchScanPipeline.ExportHandle handle =
+        pipeline.exportDocument(List.of(recovered(one), recovered(two)));
+
+    Map<String, Uri> files = inbox();
+    String pdf = handle.displayName();
+    assertPdfText(files.get(pdf), "Alphabravo", "Charliedelta");
+    assertText("Alpha bravo\n\nCharlie delta", files.get(pdf.replace(".pdf", ".txt")));
+    assertLibraryText(handle, "Alpha bravo\n\nCharlie delta");
+  }
+
+  @Test
+  public void plainTextIsReadBack() throws Exception {
+    CompletedScan scan = persist(RED, "plain text é", null);
+    assertEquals("plain", scan.ocrFormat());
+
+    BatchScanPipeline.Page released =
+        new BatchScanPipeline.Page(scan, "plain text é", null, null);
+    released.releaseOcr();
+    BatchScanPipeline.Page recovered = recovered(scan);
+
+    assertEquals("plain text é", released.ocrText());
+    assertEquals("plain text é", recovered.ocrText());
+    assertNull(released.words());
+    assertNull(recovered.words());
+  }
+
+  @Test
+  public void damagedOcrFilesDoNotFailTheExport() throws Exception {
+    exportOption("include_ocr", true);
+    CompletedScan withWords = persist(RED, "Alpha bravo", words("Alpha", "bravo"));
+    CompletedScan plain = persist(GREEN, "Charlie delta", null);
+    for (CompletedScan s : List.of(withWords, plain)) {
+      assertTrue(new File(PageOcrFiles.dir(context, s.id()), PageOcrFiles.TEXT_FILE).delete());
+    }
+    try (FileOutputStream out =
+        new FileOutputStream(
+            new File(PageOcrFiles.dir(context, withWords.id()), PageOcrFiles.WORDS_FILE))) {
+      out.write("{not json".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    BatchScanPipeline.ExportHandle handle =
+        pipeline.exportDocument(List.of(recovered(withWords), recovered(plain)));
+
+    Map<String, Uri> files = inbox();
+    assertEquals("no TXT: " + files.keySet(), 1, files.size());
+    assertPdf(files.get(handle.displayName()), RED, GREEN);
+    assertPdfText(files.get(handle.displayName()), "", "");
+    assertLibraryText(handle, null);
+  }
+
   // ---- AUTO detection ----
 
   @Test
   public void autoModeDetectsAPlainPage() throws Exception {
-    settings.setCropMode(BatchScanSettings.CropMode.AUTO);
-    DocQuadRunner runner =
-        DocQuadRunner.getInstance(context, DocQuadDetector.DEFAULT_MODEL_ASSET_PATH);
-    BatchScanPipeline auto = new BatchScanPipeline(context, runner, library, settings);
-    List<Point[]> corners = new ArrayList<>();
-    List<BatchScanPipeline.CornersSource> sources = new ArrayList<>();
-    float[] scale = new float[1];
-    auto.setDetectionListener(
-        (preview, inPreview, source) -> {
-          scale[0] = preview.getWidth() / (float) W;
-          corners.add(inPreview);
-          sources.add(source);
-          preview.recycle();
-        });
-    try {
-      auto.processPage(capture(Color.rgb(245, 245, 240), true));
-    } finally {
-      auto.close();
-    }
+    Detections detections = useAutoPipeline(realRunner());
 
-    assertEquals(List.of(BatchScanPipeline.CornersSource.DETECTED), sources);
+    pipeline.processPage(capture(Color.rgb(245, 245, 240), true));
+
+    assertEquals(List.of(BatchScanPipeline.CornersSource.DETECTED), detections.sources);
+    float scale = detections.scale;
     for (int i = 0; i < 4; i++) {
       // within 6 % of the capture width
-      assertEquals("x " + i, PAGE[i][0] * scale[0], corners.get(0)[i].x, 0.06 * W * scale[0]);
-      assertEquals("y " + i, PAGE[i][1] * scale[0], corners.get(0)[i].y, 0.06 * W * scale[0]);
+      assertEquals("x " + i, PAGE[i][0] * scale, detections.corners.get(0)[i].x, 0.06 * W * scale);
+      assertEquals("y " + i, PAGE[i][1] * scale, detections.corners.get(0)[i].y, 0.06 * W * scale);
     }
+  }
+
+  @Test
+  public void autoModeWithoutDetectionFails() throws Exception {
+    // without a runner every detection fails
+    Detections detections = useAutoPipeline(null);
+
+    assertProcessingFails(capture(RED, false), BatchScanPipeline.Reason.NO_DOCUMENT);
+
+    assertTrue(detections.sources.isEmpty());
+  }
+
+  @Test
+  public void autoModeReusesThePreviousCorners() throws Exception {
+    Detections detections = useAutoPipeline(realRunner());
+    pipeline.processPage(capture(Color.rgb(245, 245, 240), true));
+
+    BatchScanPipeline.Page blank;
+    try {
+      blank = pipeline.processPage(uniformCapture());
+    } catch (BatchScanPipeline.PipelineException e) {
+      throw new AssertionError(
+          "uniform capture failed with " + e.reason + " after " + detections, e);
+    }
+
+    assertEquals(
+        detections.toString(),
+        List.of(
+            BatchScanPipeline.CornersSource.DETECTED,
+            BatchScanPipeline.CornersSource.FALLBACK_PREVIOUS),
+        detections.sources);
+    for (int i = 0; i < 4; i++) {
+      Point first = detections.corners.get(0)[i];
+      Point second = detections.corners.get(1)[i];
+      assertEquals("x " + i + ": " + detections, first.x, second.x, 2);
+      assertEquals("y " + i + ": " + detections, first.y, second.y, 2);
+    }
+    assertNotNull(registry.findById(blank.scanId()));
+  }
+
+  @Test
+  public void autoModeFailsOnAUniformFirstPage() throws Exception {
+    Detections detections = useAutoPipeline(realRunner());
+    File capture = uniformCapture();
+
+    try {
+      pipeline.processPage(capture);
+      throw new AssertionError("a document was found on a uniform image: " + detections);
+    } catch (BatchScanPipeline.PipelineException e) {
+      assertEquals(detections.toString(), BatchScanPipeline.Reason.NO_DOCUMENT, e.reason);
+    }
+    assertFalse("capture deleted", capture.exists());
+    assertEquals("registry unchanged", formerScanIds, scanIds());
   }
 
   // ---- helpers ----
@@ -570,6 +701,103 @@ public class BatchScanPipelineInstrumentedTest {
   private BatchScanPipeline.Page textPage(int color, String text) throws Exception {
     CompletedScan scan = registry.findById(page(color).scanId());
     return new BatchScanPipeline.Page(scan, text, null, null);
+  }
+
+  /** A page persisted as processPage does, with a given OCR result instead of a model's. */
+  private CompletedScan persist(int color, String text, List<RecognizedWord> words)
+      throws Exception {
+    Bitmap bmp = Bitmap.createBitmap(900, 1200, Bitmap.Config.ARGB_8888);
+    bmp.eraseColor(color);
+    CompletedScan inMemory =
+        new CompletedScan(
+            UUID.randomUUID().toString(),
+            null,
+            0,
+            null,
+            null,
+            null,
+            System.currentTimeMillis(),
+            bmp.getWidth(),
+            bmp.getHeight(),
+            bmp,
+            2,
+            "baked",
+            CompletedScan.SOURCE_CAMERA,
+            CompletedScan.NO_PDF_PAGE,
+            CompletedScan.STATUS_IMPORTED);
+    CompletedScan persisted = ScanPersister.persist(context, inMemory, text, words);
+    bmp.recycle();
+    return persisted;
+  }
+
+  /** Two words on one line of a {@link #persist} page. */
+  private static List<RecognizedWord> words(String... texts) {
+    List<RecognizedWord> words = new ArrayList<>();
+    for (int i = 0; i < texts.length; i++) {
+      float left = 100 + i * 350;
+      words.add(new RecognizedWord(texts[i], new RectF(left, 100, left + 280, 170), 95));
+    }
+    return words;
+  }
+
+  private BatchScanPipeline.Page recovered(CompletedScan scan) {
+    return BatchScanPipeline.Page.fromPersisted(registry.findById(scan.id()));
+  }
+
+  /** The text layer of each PDF page, compared without whitespace. */
+  private void assertPdfText(Uri uri, String... pageTexts) throws IOException {
+    PdfBoxTesting.init();
+    try (InputStream in = context.getContentResolver().openInputStream(uri);
+        PDDocument pdf = PDDocument.load(in)) {
+      assertEquals("PDF pages", pageTexts.length, pdf.getNumberOfPages());
+      PDFTextStripper stripper = new PDFTextStripper();
+      stripper.setSortByPosition(true);
+      for (int i = 0; i < pageTexts.length; i++) {
+        stripper.setStartPage(i + 1);
+        stripper.setEndPage(i + 1);
+        String text = stripper.getText(pdf).replaceAll("\\s+", "");
+        assertEquals("text of page " + (i + 1), pageTexts[i], text);
+      }
+    }
+  }
+
+  /** The OCR text the indexer stored for the one exported file; {@code null}: none. */
+  private void assertLibraryText(BatchScanPipeline.ExportHandle handle, String expected)
+      throws IOException {
+    assertEquals(1, handle.libraryIds().size());
+    File file =
+        new File(context.getFilesDir(), "scans/" + handle.libraryIds().get(0) + "/text.txt");
+    if (expected == null) {
+      assertFalse(file.exists());
+    } else {
+      assertText(expected, Uri.fromFile(file));
+    }
+  }
+
+  private DocQuadRunner realRunner() throws Exception {
+    return DocQuadRunner.getInstance(context, DocQuadDetector.DEFAULT_MODEL_ASSET_PATH);
+  }
+
+  /** Replaces {@link #pipeline} by a fresh one in AUTO mode and records its detections. */
+  private Detections useAutoPipeline(DocQuadRunner runner) {
+    settings.setCropMode(BatchScanSettings.CropMode.AUTO);
+    pipeline.close();
+    pipeline = new BatchScanPipeline(context, runner, library, settings);
+    Detections detections = new Detections();
+    pipeline.setDetectionListener(
+        (preview, inPreview, source) -> {
+          detections.scale = preview.getWidth() / (float) W;
+          detections.corners.add(inPreview);
+          detections.sources.add(source);
+          preview.recycle();
+        });
+    return detections;
+  }
+
+  private File uniformCapture() throws IOException {
+    Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+    bmp.eraseColor(Color.rgb(30, 30, 30));
+    return save(bmp);
   }
 
   private void exportOption(String key, boolean value) {
@@ -696,6 +924,20 @@ public class BatchScanPipelineInstrumentedTest {
     assertEquals(message, Color.red(expected), Color.red(actual), 40);
     assertEquals(message, Color.green(expected), Color.green(actual), 40);
     assertEquals(message, Color.blue(expected), Color.blue(actual), 40);
+  }
+
+  /** What the detection listener received. */
+  private static final class Detections {
+    final List<BatchScanPipeline.CornersSource> sources = new ArrayList<>();
+    final List<Point[]> corners = new ArrayList<>();
+    float scale;
+
+    @Override
+    public String toString() {
+      StringBuilder sb = new StringBuilder("sources " + sources + ", preview corners");
+      for (Point[] quad : corners) sb.append(' ').append(Arrays.toString(quad));
+      return sb.toString();
+    }
   }
 
   /** In-memory library: the live entries, and every id ever indexed. */
