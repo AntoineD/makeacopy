@@ -50,6 +50,7 @@
     <string name="batch_jpeg_multipage">Documents JPEG de plusieurs pages</string>
     <string name="batch_jpeg_multipage_numbered">Un fichier JPEG par page</string>
     <string name="batch_jpeg_multipage_zip">Archive ZIP</string>
+    <string name="batch_export_format">Format d\'export : %1$s</string>
     <string name="batch_status_exit_after_capture">Sortie après la capture…</string>
     <string name="batch_unexport_failed">Ancien fichier du document rouvert non supprimé : %1$s</string>
     <string name="batch_recovered">Documents récupérés et exportés : %1$d</string>

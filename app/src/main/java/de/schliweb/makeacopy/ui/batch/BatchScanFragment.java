@@ -1262,10 +1262,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.AUTO);
     ((RadioButton) v.findViewById(R.id.batch_rb_crop_fixed))
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.FIXED);
+    boolean exportAsJpeg = ExportPrefsHelper.isExportAsJpeg(appCtx);
+    ((TextView) v.findViewById(R.id.batch_export_format))
+        .setText(
+            getString(
+                R.string.batch_export_format,
+                getString(
+                    exportAsJpeg ? R.string.export_format_jpeg : R.string.export_format_pdf)));
     View multiGroup = v.findViewById(R.id.batch_jpeg_multipage_group);
     RadioGroup rgMulti = v.findViewById(R.id.batch_rg_jpeg_multipage);
     rgMulti.check(idFor(settings.getJpegMultiPage()));
-    multiGroup.setVisibility(ExportPrefsHelper.isExportAsJpeg(appCtx) ? View.VISIBLE : View.GONE);
+    multiGroup.setVisibility(exportAsJpeg ? View.VISIBLE : View.GONE);
     rgMulti.setOnCheckedChangeListener(
         (g, id) -> {
           settings.setJpegMultiPage(multiPageFor(id));
