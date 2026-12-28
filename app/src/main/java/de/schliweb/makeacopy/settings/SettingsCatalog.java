@@ -130,8 +130,7 @@ public final class SettingsCatalog {
           // voice batch scan mode
           new Setting(PREFS_VOICE_BATCH, "crop_mode", Type.STRING, "AUTO", Group.SCAN),
           new Setting(PREFS_VOICE_BATCH, "fixed_corners", Type.STRING, null, Group.SCAN),
-          new Setting(PREFS_VOICE_BATCH, "ocr", Type.BOOLEAN, false, Group.SCAN),
-          new Setting(PREFS_VOICE_BATCH, "jpeg", Type.BOOLEAN, false, Group.SCAN),
+          new Setting(PREFS_VOICE_BATCH, "fixed_zoom", Type.FLOAT, 1.0f, Group.SCAN),
           new Setting(PREFS_VOICE_BATCH, "jpeg_multipage", Type.STRING, "NUMBERED", Group.SCAN));
 
   /**

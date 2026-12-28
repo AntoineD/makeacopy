@@ -11,7 +11,6 @@ package de.schliweb.makeacopy.ui.batch;
 
 import android.Manifest;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -46,7 +45,7 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
 import androidx.camera.core.AspectRatio;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraControl;
-import androidx.camera.core.CameraSelector;
+import androidx.camera.core.CameraState;
 import androidx.camera.core.FocusMeteringAction;
 import androidx.camera.core.FocusMeteringResult;
 import androidx.camera.core.ImageAnalysis;
@@ -65,9 +64,9 @@ import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
 import androidx.navigation.fragment.NavHostFragment;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.common.util.concurrent.ListenableFuture;
 import dagger.hilt.android.AndroidEntryPoint;
 import de.schliweb.makeacopy.R;
@@ -86,8 +85,11 @@ import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
 import de.schliweb.makeacopy.ui.camera.CameraFragment;
 import de.schliweb.makeacopy.ui.camera.FocusRingView;
+import de.schliweb.makeacopy.ui.camera.SavedCameraZoom;
+import de.schliweb.makeacopy.ui.export.ExportOptionsPanel;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
+import de.schliweb.makeacopy.ui.options.OptionsDialogFragment;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.ui.HapticsUtils;
 import de.schliweb.makeacopy.utils.ui.ScreenProtection;
@@ -149,6 +151,16 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private VoiceCommandListener voice;
   private ImageCapture imageCapture;
   @Nullable private Camera camera; // bound camera, for tap-to-focus
+  private float zoomRatio = 1f; // effective zoom of the bound camera (as chosen on camera screen)
+  // Name of the destination folder for the summary line; null if none is usable
+  @Nullable private String folderName;
+  private final FragmentManager.FragmentLifecycleCallbacks optionsWatcher =
+      new FragmentManager.FragmentLifecycleCallbacks() {
+        @Override
+        public void onFragmentDetached(@NonNull FragmentManager fm, @NonNull Fragment f) {
+          if (f instanceof OptionsDialogFragment) onOptionsClosed();
+        }
+      };
   // Live document detection overlay (mirrors CameraFragment's analysis; always on in batch mode).
   @Nullable private LiveCornerAnalyzer liveAnalyzer;
   @Nullable private CameraCornersOverlay cornersOverlay;
@@ -184,6 +196,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private TextView statusView;
   private TextView pagesView;
   private TextView lastView;
+  private TextView summaryView;
   private Button scanButton;
   private Button nextPageButton;
   @Nullable private DetectionPreviewView detectionPreview;
@@ -194,11 +207,9 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         previewShown = false;
         syncLiveAnalysis();
       };
-  @Nullable private TextView inboxLabel;
 
   private boolean permissionsRequested; // ask at most once per fragment instance
   private ActivityResultLauncher<String[]> permissionLauncher;
-  private ActivityResultLauncher<Uri> inboxPicker;
 
   @Override
   public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -229,25 +240,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                 setStatus(getString(R.string.batch_need_permissions));
               }
             });
-    inboxPicker =
-        registerForActivityResult(
-            new ActivityResultContracts.OpenDocumentTree(),
-            uri -> {
-              if (uri == null) return;
-              try {
-                requireContext()
-                    .getContentResolver()
-                    .takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-              } catch (SecurityException e) {
-                Log.w(TAG, "takePersistableUriPermission failed", e);
-              }
-              ExportPrefsHelper.setInboxUri(requireContext(), uri.toString());
-              refreshInboxLabel();
-              startVoiceIfReady();
-            });
   }
 
   @Nullable
@@ -276,6 +268,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     statusView = view.findViewById(R.id.batch_status);
     pagesView = view.findViewById(R.id.batch_pages);
     lastView = view.findViewById(R.id.batch_last);
+    summaryView = view.findViewById(R.id.batch_summary);
+    getParentFragmentManager().registerFragmentLifecycleCallbacks(optionsWatcher, false);
     scanButton = view.findViewById(R.id.batch_button_scan);
     nextPageButton = view.findViewById(R.id.batch_button_next_page);
     detectionPreview = view.findViewById(R.id.batch_detection_preview);
@@ -303,6 +297,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onResume() {
     super.onResume();
+    refreshFolderName();
+    updateUi();
     pipeline.setDetectionListener(this::onCornersResolved); // preview only while visible
     if (hasCameraPermission()) {
       bindCamera();
@@ -324,6 +320,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onDestroyView() {
     requireActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    getParentFragmentManager().unregisterFragmentLifecycleCallbacks(optionsWatcher);
     // Only view-related callbacks; posted result runnables do their bookkeeping regardless.
     main.removeCallbacks(hideDetectionPreview);
     if (detectionPreview != null) detectionPreview.clear();
@@ -347,6 +344,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     statusView = null;
     pagesView = null;
     lastView = null;
+    summaryView = null;
     scanButton = null;
     nextPageButton = null;
     super.onDestroyView();
@@ -417,9 +415,22 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               .addUseCase(analysis)
               .addUseCase(capture)
               .build();
-      camera =
-          provider.bindToLifecycle(
-              getViewLifecycleOwner(), CameraSelector.DEFAULT_BACK_CAMERA, group);
+      SavedCameraZoom zoom = SavedCameraZoom.read(appCtx);
+      Camera bound =
+          provider.bindToLifecycle(getViewLifecycleOwner(), zoom.selector(provider), group);
+      camera = bound;
+      zoomRatio = zoom.apply(bound);
+      // As CameraFragment: CameraX closes the camera when the app is left, zoom falls back to 1x
+      bound
+          .getCameraInfo()
+          .getCameraState()
+          .observe(
+              getViewLifecycleOwner(),
+              state -> {
+                if (state.getType() != CameraState.Type.OPEN || camera != bound) return;
+                zoomRatio = zoom.apply(bound);
+                updateUi();
+              });
       if (cornersOverlay != null) {
         liveAnalyzer =
             new LiveCornerAnalyzer(appCtx, docQuadRunner, previewView, cornersOverlay, main);
@@ -427,6 +438,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         syncLiveAnalysis();
       }
       imageCapture = capture;
+      updateUi();
       return true;
     } catch (Exception e) {
       Log.e(TAG, "Camera bind failed", e);
@@ -879,6 +891,19 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       setStatus(getString(R.string.batch_need_inbox));
       return;
     }
+    if ((command == VoiceCommand.SCAN
+            || command == VoiceCommand.SUITE
+            || command == VoiceCommand.REFAIS)
+        && isFramingZoomMismatch()) {
+      feedback.error();
+      // Not setStatus: the status line shows "listening" instead
+      setLast(
+          getString(
+              R.string.batch_framing_zoom_mismatch,
+              zoomLabel(settings.getFixedZoom()),
+              zoomLabel(zoomRatio)));
+      return;
+    }
     BatchScanStateMachine.Action action = sm.onCommand(command);
     if (action != BatchScanStateMachine.Action.NONE
         || (command == VoiceCommand.TERMINE && sm.isExitPending())) {
@@ -1220,6 +1245,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     }
     pagesView.setText(pages);
     lastView.setText(lastMessage);
+    summaryView.setText(summary());
     boolean idle = sm.getState() == BatchScanStateMachine.State.IDLE;
     scanButton.setEnabled(idle);
     nextPageButton.setEnabled(idle);
@@ -1230,81 +1256,123 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private static int idFor(BatchScanSettings.JpegMultiPage multi) {
     return switch (multi) {
       case ZIP -> R.id.batch_rb_multi_zip;
-      case PDF -> R.id.batch_rb_multi_pdf;
       default -> R.id.batch_rb_multi_numbered;
     };
   }
 
   private static BatchScanSettings.JpegMultiPage multiPageFor(int radioId) {
     if (radioId == R.id.batch_rb_multi_zip) return BatchScanSettings.JpegMultiPage.ZIP;
-    if (radioId == R.id.batch_rb_multi_pdf) return BatchScanSettings.JpegMultiPage.PDF;
     return BatchScanSettings.JpegMultiPage.NUMBERED;
   }
 
   private void showSettings() {
     View v = getLayoutInflater().inflate(R.layout.dialog_batch_settings, null);
     RadioGroup rgCrop = v.findViewById(R.id.batch_rg_crop);
-    RadioGroup rgFormat = v.findViewById(R.id.batch_rg_format);
-    MaterialSwitch ocr = v.findViewById(R.id.batch_switch_ocr);
     Button memorize = v.findViewById(R.id.batch_btn_memorize);
-    Button chooseInbox = v.findViewById(R.id.batch_btn_choose_inbox);
-    inboxLabel = v.findViewById(R.id.batch_inbox_label);
+    Button appOptions = v.findViewById(R.id.batch_btn_app_options);
 
     ((RadioButton) v.findViewById(R.id.batch_rb_crop_auto))
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.AUTO);
     ((RadioButton) v.findViewById(R.id.batch_rb_crop_fixed))
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.FIXED);
-    ((RadioButton) v.findViewById(R.id.batch_rb_pdf)).setChecked(!settings.isJpeg());
-    ((RadioButton) v.findViewById(R.id.batch_rb_jpeg)).setChecked(settings.isJpeg());
-    ocr.setChecked(settings.isOcrEnabled());
     View multiGroup = v.findViewById(R.id.batch_jpeg_multipage_group);
     RadioGroup rgMulti = v.findViewById(R.id.batch_rg_jpeg_multipage);
     rgMulti.check(idFor(settings.getJpegMultiPage()));
-    multiGroup.setVisibility(settings.isJpeg() ? View.VISIBLE : View.GONE);
-    rgMulti.setOnCheckedChangeListener((g, id) -> settings.setJpegMultiPage(multiPageFor(id)));
+    multiGroup.setVisibility(ExportPrefsHelper.isExportAsJpeg(appCtx) ? View.VISIBLE : View.GONE);
+    rgMulti.setOnCheckedChangeListener(
+        (g, id) -> {
+          settings.setJpegMultiPage(multiPageFor(id));
+          updateUi();
+        });
 
     rgCrop.setOnCheckedChangeListener(
-        (g, id) ->
-            settings.setCropMode(
-                id == R.id.batch_rb_crop_fixed
-                    ? BatchScanSettings.CropMode.FIXED
-                    : BatchScanSettings.CropMode.AUTO));
-    rgFormat.setOnCheckedChangeListener(
         (g, id) -> {
-          settings.setJpeg(id == R.id.batch_rb_jpeg);
-          multiGroup.setVisibility(id == R.id.batch_rb_jpeg ? View.VISIBLE : View.GONE);
+          settings.setCropMode(
+              id == R.id.batch_rb_crop_fixed
+                  ? BatchScanSettings.CropMode.FIXED
+                  : BatchScanSettings.CropMode.AUTO);
+          updateUi();
         });
-    ocr.setOnCheckedChangeListener((b, checked) -> settings.setOcrEnabled(checked));
     memorize.setOnClickListener(x -> memorizeFraming());
-    chooseInbox.setOnClickListener(x -> inboxPicker.launch(null));
-
-    refreshInboxLabel();
+    appOptions.setOnClickListener(
+        x -> {
+          if (settingsDialog != null) settingsDialog.dismiss();
+          OptionsDialogFragment.show(getParentFragmentManager());
+        });
 
     settingsDialog =
         new MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.batch_settings)
             .setView(v)
             .setPositiveButton(android.R.string.ok, null)
-            .setOnDismissListener(
-                d -> {
-                  inboxLabel = null;
-                  settingsDialog = null;
-                })
+            .setOnDismissListener(d -> settingsDialog = null)
             .show();
   }
 
-  private void refreshInboxLabel() {
-    if (inboxLabel == null || !isAdded()) return;
+  /** Main thread: the options dialog is gone (confirmed or not). */
+  private void onOptionsClosed() {
+    // The dialog sends results on every confirm and nobody in batch mode consumes them; kept by
+    // the FragmentManager they would reach the camera or export screen later, stale (see
+    // ExportFragment#openExportOptions). The dialog is detached after it has sent them.
+    getParentFragmentManager().clearFragmentResult(OptionsDialogFragment.REQUEST_KEY);
+    getParentFragmentManager().clearFragmentResult(ExportOptionsPanel.REQUEST_KEY);
+    if (!isViewAlive()) return;
+    refreshFolderName();
+    if (isResumed()) startVoiceIfReady();
+    updateUi();
+  }
+
+  /** Queries the folder's document provider: not to be called on every UI update. */
+  private void refreshFolderName() {
+    folderName = null;
+    if (!BatchScanPipeline.isInboxReady(requireContext())) return;
     String s = ExportPrefsHelper.getInboxUri(requireContext());
-    String text;
-    if (s == null) {
-      text = getString(R.string.batch_inbox_none);
+    DocumentFile d = DocumentFile.fromTreeUri(requireContext(), Uri.parse(s));
+    folderName = d != null && d.getName() != null ? d.getName() : s;
+  }
+
+  /** What applies to the next scan, e.g. "PDF · OCR · folder Test · 2×". */
+  private String summary() {
+    List<String> parts = new ArrayList<>();
+    if (!ExportPrefsHelper.isExportAsJpeg(appCtx)) {
+      parts.add(getString(R.string.batch_format_pdf));
     } else {
-      DocumentFile d = DocumentFile.fromTreeUri(requireContext(), Uri.parse(s));
-      String name = d != null && d.getName() != null ? d.getName() : s;
-      text = getString(R.string.batch_inbox_current, name);
+      parts.add(
+          getString(
+              settings.getJpegMultiPage() == BatchScanSettings.JpegMultiPage.ZIP
+                  ? R.string.batch_summary_jpeg_zip
+                  : R.string.batch_summary_jpeg_numbered));
     }
-    inboxLabel.setText(text);
+    parts.add(
+        getString(
+            ExportPrefsHelper.isSkipOcr(appCtx)
+                ? R.string.batch_summary_no_ocr
+                : R.string.batch_summary_ocr));
+    parts.add(
+        folderName != null
+            ? getString(R.string.batch_summary_folder, folderName)
+            : getString(R.string.batch_summary_no_folder));
+    parts.add(zoomLabel(zoomRatio));
+    if (settings.getCropMode() == BatchScanSettings.CropMode.FIXED) {
+      parts.add(
+          getString(
+              isFramingZoomMismatch()
+                  ? R.string.batch_summary_refixed
+                  : R.string.batch_summary_fixed));
+    }
+    return String.join(" · ", parts);
+  }
+
+  private String zoomLabel(float ratio) {
+    return getString(R.string.camera_zoom_ratio, SavedCameraZoom.format(ratio));
+  }
+
+  /** FIXED mode with a framing memorized at another zoom than the bound camera's. */
+  private boolean isFramingZoomMismatch() {
+    return settings.getCropMode() == BatchScanSettings.CropMode.FIXED
+        && camera != null
+        && settings.getFixedCorners() != null
+        && !BatchScanSettings.isSameZoom(settings.getFixedZoom(), zoomRatio);
   }
 
   /**
@@ -1317,6 +1385,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       return;
     }
     if (feedback != null) feedback.understood();
+    final float captureZoom = zoomRatio;
     capture(
         file -> {
           if (takeExitAfterCapture()) { // "terminé" during the reference capture: just leave
@@ -1327,6 +1396,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           if (settingsDialog != null) settingsDialog.dismiss();
           Bundle args = new Bundle();
           args.putString(FramingEditorFragment.ARG_PATH, file.getAbsolutePath());
+          args.putFloat(FramingEditorFragment.ARG_ZOOM, captureZoom);
           try {
             NavHostFragment.findNavController(this).navigate(R.id.navigation_batch_framing, args);
           } catch (RuntimeException e) {

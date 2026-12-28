@@ -52,6 +52,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -64,8 +65,8 @@ import org.junit.runner.RunWith;
 
 /**
  * The batch pipeline on a fake SAF inbox ({@link FakeInboxDocumentsProvider}). Pages are synthetic:
- * one colour per page, which identifies it in the exported files. Only the AUTO smoke test runs a
- * model.
+ * one colour per page, which identifies it in the exported files. Only the AUTO smoke test and the
+ * OCR test run a model.
  */
 @RunWith(AndroidJUnit4.class)
 public class BatchScanPipelineInstrumentedTest {
@@ -104,12 +105,14 @@ public class BatchScanPipelineInstrumentedTest {
     control(FakeInboxDocumentsProvider.RESET, null);
     control(FakeInboxDocumentsProvider.GRANT, context.getPackageName());
     useInbox();
+    // No OCR (and no model) except in the test that asks for it
+    exportOption("skip_ocr", true);
 
     settings = new BatchScanSettings(context);
     settings.setCropMode(BatchScanSettings.CropMode.FIXED);
     Point[] corners = new Point[4];
     for (int i = 0; i < 4; i++) corners[i] = new Point(PAGE[i][0], PAGE[i][1]);
-    settings.setFixedCornersFromPixels(corners, W, H);
+    settings.setFixedCornersFromPixels(corners, W, H, 1f);
     // FIXED mode never touches the detector: no model is loaded
     pipeline = new BatchScanPipeline(context, null, library, settings);
   }
@@ -200,7 +203,7 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void singlePageJpeg() throws Exception {
-    settings.setJpeg(true);
+    exportOption("export_as_jpeg", true);
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(GREEN)));
 
     Map<String, Uri> files = inbox();
@@ -219,16 +222,8 @@ public class BatchScanPipelineInstrumentedTest {
   }
 
   @Test
-  public void threePagesJpegAsPdf() throws Exception {
-    settings.setJpeg(true);
-    settings.setJpegMultiPage(BatchScanSettings.JpegMultiPage.PDF);
-    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(threePages());
-    assertOnePdfWithThreePages(handle);
-  }
-
-  @Test
   public void threePagesJpegAsZip() throws Exception {
-    settings.setJpeg(true);
+    exportOption("export_as_jpeg", true);
     settings.setJpegMultiPage(BatchScanSettings.JpegMultiPage.ZIP);
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(threePages());
 
@@ -252,7 +247,7 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void numberedJpegSeriesAreNeverMixed() throws Exception {
-    settings.setJpeg(true);
+    exportOption("export_as_jpeg", true);
     BatchScanPipeline.ExportHandle first = pipeline.exportDocument(threePages());
 
     Map<String, Uri> files = inbox();
@@ -326,7 +321,7 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void failedSeriesLeavesNothingAndCanBeRetried() throws Exception {
-    settings.setJpeg(true);
+    exportOption("export_as_jpeg", true);
     List<BatchScanPipeline.Page> pages = threePages();
     control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "3");
 
@@ -386,6 +381,103 @@ public class BatchScanPipelineInstrumentedTest {
     assertThrows(
         BatchScanPipeline.PipelineException.class, () -> pipeline.exportDocument(List.of()));
     assertTrue(inbox().isEmpty());
+  }
+
+  // ---- TXT export of the OCR text ----
+
+  @Test
+  public void txtNextToAMultiPagePdf() throws Exception {
+    exportOption("include_ocr", true);
+    List<BatchScanPipeline.Page> pages =
+        List.of(textPage(RED, "first page é"), textPage(GREEN, "second page"));
+
+    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(pages);
+
+    Map<String, Uri> files = inbox();
+    assertEquals(files.keySet().toString(), 2, files.size());
+    String pdf = handle.displayName();
+    assertTrue(pdf, pdf.endsWith(".pdf"));
+    assertPdf(files.get(pdf), RED, GREEN);
+    assertText("first page é\n\nsecond page", files.get(pdf.replace(".pdf", ".txt")));
+    assertEquals(2, handle.uris().size());
+    assertLibrary(handle, 2);
+
+    assertTrue(pipeline.unexport(handle));
+    assertTrue(inbox().isEmpty());
+    assertTrue(library.entries.isEmpty());
+  }
+
+  @Test
+  public void txtNextToANumberedSeries() throws Exception {
+    exportOption("include_ocr", true);
+    exportOption("export_as_jpeg", true);
+    List<BatchScanPipeline.Page> pages = List.of(textPage(RED, "one"), textPage(BLUE, "two"));
+
+    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(pages);
+
+    Map<String, Uri> files = inbox();
+    assertEquals(files.keySet().toString(), 3, files.size());
+    assertTrue(handle.displayName(), handle.displayName().endsWith("_001.jpg"));
+    String base = handle.displayName().replace("_001.jpg", "");
+    assertSeries(files, base, RED, BLUE);
+    assertText("one\n\ntwo", files.get(base + ".txt"));
+    assertEquals(3, handle.uris().size());
+    assertEquals(2, handle.libraryIds().size());
+
+    assertTrue(pipeline.unexport(handle));
+    assertTrue(inbox().isEmpty());
+    assertTrue(library.entries.isEmpty());
+  }
+
+  @Test
+  public void noTxtWithoutText() throws Exception {
+    exportOption("include_ocr", true);
+
+    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
+
+    assertEquals(1, inbox().size());
+    assertEquals(1, handle.uris().size());
+  }
+
+  @Test
+  public void failedTxtKeepsTheDocument() throws Exception {
+    exportOption("include_ocr", true);
+    BatchScanPipeline.Page page = textPage(RED, "text");
+    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "2");
+
+    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page));
+
+    assertEquals(1, inbox().size());
+    assertEquals(1, handle.uris().size());
+    assertPdf(inbox().values().iterator().next(), RED);
+    assertLibrary(handle, 1);
+  }
+
+  // ---- OCR ----
+
+  @Test
+  public void ocrFollowsTheGlobalOption() throws Exception {
+    exportOption("skip_ocr", false);
+    Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+    Canvas canvas = new Canvas(bmp);
+    canvas.drawColor(Color.rgb(30, 30, 30));
+    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    paint.setColor(Color.WHITE);
+    canvas.drawRect(PAGE[0][0], PAGE[0][1], PAGE[2][0], PAGE[2][1], paint);
+    paint.setColor(Color.BLACK);
+    paint.setTextSize(90);
+    String[] lines = {"Elephant garden", "Yellow window", "Elephant garden"};
+    for (int i = 0; i < lines.length; i++) {
+      canvas.drawText(lines[i], PAGE[0][0] + 80, PAGE[0][1] + 180 + i * 140, paint);
+    }
+
+    BatchScanPipeline.Page page = pipeline.processPage(save(bmp));
+
+    String text = page.ocrText();
+    assertNotNull("recognized text", text);
+    assertTrue(text, text.toLowerCase(Locale.ROOT).contains("elephant"));
+    pipeline.exportDocument(List.of(page));
+    assertPdf(inbox().values().iterator().next(), Color.WHITE);
   }
 
   // ---- AUTO detection ----
@@ -458,6 +550,10 @@ public class BatchScanPipelineInstrumentedTest {
         canvas.drawRect(PAGE[0][0] + 100, y, PAGE[2][0] - 100 - y % 240, y + 16, paint);
       }
     }
+    return save(bmp);
+  }
+
+  private File save(Bitmap bmp) throws IOException {
     File f = newCaptureFile();
     try (FileOutputStream out = new FileOutputStream(f)) {
       bmp.compress(Bitmap.CompressFormat.JPEG, 92, out);
@@ -468,6 +564,27 @@ public class BatchScanPipelineInstrumentedTest {
 
   private BatchScanPipeline.Page page(int color) throws Exception {
     return pipeline.processPage(capture(color, false));
+  }
+
+  /** A page with the given OCR text, without running a model. */
+  private BatchScanPipeline.Page textPage(int color, String text) throws Exception {
+    CompletedScan scan = registry.findById(page(color).scanId());
+    return new BatchScanPipeline.Page(scan, text, null, null);
+  }
+
+  private void exportOption(String key, boolean value) {
+    context
+        .getSharedPreferences("export_options", Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(key, value)
+        .commit();
+  }
+
+  private void assertText(String expected, Uri uri) throws IOException {
+    assertNotNull("TXT file", uri);
+    try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+      assertEquals(expected, new String(readAll(in), java.nio.charset.StandardCharsets.UTF_8));
+    }
   }
 
   private List<BatchScanPipeline.Page> threePages() throws Exception {

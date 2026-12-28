@@ -29,17 +29,17 @@ public final class BatchScanSettings {
     /** One JPEG per page, {@code <base>_001.jpg}, {@code <base>_002.jpg}… */
     NUMBERED,
     /** One ZIP archive with a JPEG per page. */
-    ZIP,
-    /** One PDF (as with the PDF format). */
-    PDF
+    ZIP
   }
 
   private static final String PREFS = SettingsCatalog.PREFS_VOICE_BATCH;
   private static final String KEY_CROP_MODE = "crop_mode";
   private static final String KEY_FIXED_CORNERS = "fixed_corners";
-  private static final String KEY_OCR = "ocr";
-  private static final String KEY_JPEG = "jpeg";
+  private static final String KEY_FIXED_ZOOM = "fixed_zoom";
   private static final String KEY_JPEG_MULTIPAGE = "jpeg_multipage";
+
+  /** Zoom ratios closer than this frame the same picture. */
+  private static final float ZOOM_TOLERANCE = 0.05f;
 
   private final SharedPreferences prefs;
 
@@ -57,22 +57,6 @@ public final class BatchScanSettings {
 
   public void setCropMode(CropMode mode) {
     prefs.edit().putString(KEY_CROP_MODE, mode.name()).apply();
-  }
-
-  public boolean isOcrEnabled() {
-    return prefs.getBoolean(KEY_OCR, false);
-  }
-
-  public void setOcrEnabled(boolean enabled) {
-    prefs.edit().putBoolean(KEY_OCR, enabled).apply();
-  }
-
-  public boolean isJpeg() {
-    return prefs.getBoolean(KEY_JPEG, false);
-  }
-
-  public void setJpeg(boolean jpeg) {
-    prefs.edit().putBoolean(KEY_JPEG, jpeg).apply();
   }
 
   public JpegMultiPage getJpegMultiPage() {
@@ -103,7 +87,20 @@ public final class BatchScanSettings {
     }
   }
 
-  public void setFixedCorners(double[][] normalized) {
+  /**
+   * Zoom ratio the fixed corners were memorized at; 1 for framings memorized before it was stored
+   * (batch mode always captured at 1x then).
+   */
+  public float getFixedZoom() {
+    return prefs.getFloat(KEY_FIXED_ZOOM, 1.0f);
+  }
+
+  /** Whether two zoom ratios are the same, apart from rounding. */
+  public static boolean isSameZoom(float a, float b) {
+    return Math.abs(a - b) < ZOOM_TOLERANCE;
+  }
+
+  public void setFixedCorners(double[][] normalized, float zoom) {
     StringBuilder sb = new StringBuilder();
     for (int i = 0; i < 4; i++) {
       for (int j = 0; j < 2; j++) {
@@ -111,12 +108,12 @@ public final class BatchScanSettings {
         sb.append(normalized[i][j]);
       }
     }
-    prefs.edit().putString(KEY_FIXED_CORNERS, sb.toString()).apply();
+    prefs.edit().putString(KEY_FIXED_CORNERS, sb.toString()).putFloat(KEY_FIXED_ZOOM, zoom).apply();
   }
 
   /** Stores corners given in pixels of a {@code w}x{@code h} image, normalized and clamped. */
-  public void setFixedCornersFromPixels(@NonNull Point[] corners, int w, int h) {
-    setFixedCorners(normalize(corners, w, h));
+  public void setFixedCornersFromPixels(@NonNull Point[] corners, int w, int h, float zoom) {
+    setFixedCorners(normalize(corners, w, h), zoom);
   }
 
   /** The fixed corners in pixels of a {@code w}x{@code h} image, or {@code null} if not set. */

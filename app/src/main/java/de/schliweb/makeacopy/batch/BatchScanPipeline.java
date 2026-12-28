@@ -63,8 +63,9 @@ import java.util.zip.ZipOutputStream;
  *
  * <p>Per page ({@link #processPage}): decode (EXIF) → crop (AUTO / FIXED) → warp → optional OCR →
  * persist in the registry. Per document ({@link #exportDocument}, once the document is closed, see
- * {@link BatchDocumentStack}): export to the inbox folder (PDF, or JPEG: numbered files / ZIP / PDF
- * for several pages) → index in the library.
+ * {@link BatchDocumentStack}): export to the inbox folder (PDF, or JPEG: numbered files / ZIP for
+ * several pages; plus a TXT with the OCR text if asked for) → index in the library. OCR, format,
+ * TXT and folder follow the app options ({@link ExportPrefsHelper}).
  *
  * <p>In AUTO crop mode, when no document is detected on a page the corners of the previous
  * successful detection are reused (intended: the phone stands still, so a page that is hard to
@@ -321,8 +322,8 @@ public final class BatchScanPipeline {
       int h = source.getHeight();
       tm.w = w;
       tm.h = h;
-      tm.ocrOn = settings.isOcrEnabled();
-      tm.jpeg = settings.isJpeg();
+      tm.ocrOn = !ExportPrefsHelper.isSkipOcr(app);
+      tm.jpeg = ExportPrefsHelper.isExportAsJpeg(app);
       float scale = ImageOps.detectionScale(w, h);
       // Read once: a settings change mid-page must not mix the two modes.
       final boolean fixedMode = settings.getCropMode() == BatchScanSettings.CropMode.FIXED;
@@ -432,20 +433,22 @@ public final class BatchScanPipeline {
   public ExportHandle exportDocument(@NonNull List<Page> pages) throws PipelineException {
     if (pages.isEmpty()) throw new PipelineException("empty document", Reason.OTHER);
     final long start = SystemClock.elapsedRealtime();
-    final boolean jpeg = settings.isJpeg();
+    final boolean jpeg = ExportPrefsHelper.isExportAsJpeg(app);
+    final boolean includeTxt = ExportPrefsHelper.isIncludeOcr(app);
     final BatchScanSettings.JpegMultiPage multi = settings.getJpegMultiPage();
     final ExportBuilder out = new ExportBuilder();
     try {
       ExportHandle handle;
       if (pages.size() == 1) {
-        handle = exportSinglePage(pages.get(0), out);
-      } else if (!jpeg || multi == BatchScanSettings.JpegMultiPage.PDF) {
+        handle = exportSinglePage(pages.get(0), jpeg, out);
+      } else if (!jpeg) {
         handle = exportPdf(pages, out);
       } else if (multi == BatchScanSettings.JpegMultiPage.ZIP) {
         handle = exportZip(pages, out);
       } else {
         handle = exportNumberedJpegs(pages, out);
       }
+      if (includeTxt) handle = withTxt(pages, handle, out);
       Log.i(
           TAG,
           "document export timings ms: total="
@@ -584,6 +587,9 @@ public final class BatchScanPipeline {
     private final List<Uri> uris = new ArrayList<>();
     private final List<String> libraryIds = new ArrayList<>();
 
+    /** Base name of a numbered series; {@code null} for a single exported file. */
+    private String seriesBase;
+
     Uri createFile(String mime, String baseName, String extension) throws PipelineException {
       Uri uri = createInboxFile(mime, baseName, extension);
       uris.add(uri);
@@ -616,8 +622,8 @@ public final class BatchScanPipeline {
   }
 
   /** One page: unchanged single-page path, from the in-memory bitmap when still available. */
-  private ExportHandle exportSinglePage(Page page, ExportBuilder out) throws Exception {
-    boolean jpeg = settings.isJpeg();
+  private ExportHandle exportSinglePage(Page page, boolean jpeg, ExportBuilder out)
+      throws Exception {
     Bitmap bmp = page.warped;
     boolean owned = false;
     if (bmp == null) {
@@ -628,7 +634,7 @@ public final class BatchScanPipeline {
       Uri uri =
           out.createFile(
               jpeg ? "image/jpeg" : "application/pdf", newBaseName(), jpeg ? ".jpg" : ".pdf");
-      uri = writeExport(bmp, page.words(), uri);
+      uri = writeExport(bmp, page.words(), uri, jpeg);
       return out.indexed(uri, 1, page.ocrText());
     } finally {
       if (owned) recycle(bmp);
@@ -702,7 +708,7 @@ public final class BatchScanPipeline {
     try (ZipOutputStream zos = new ZipOutputStream(os)) {
       int idx = 1;
       for (Page p : pages) {
-        String name = String.format(Locale.getDefault(), "page_%03d.jpg", idx);
+        String name = String.format(Locale.ROOT, "page_%03d.jpg", idx);
         Bitmap bmp = decodePage(p);
         try {
           zos.putNextEntry(new ZipEntry(name));
@@ -727,6 +733,7 @@ public final class BatchScanPipeline {
         InboxExporter.chooseSeriesBaseInInbox(
             app, requireInboxTree(), newBaseName(), pages.size(), ".jpg");
     final JpegExportOptions options = jpegOptions();
+    export.seriesBase = base;
     int idx = 1;
     for (Page p : pages) {
       Uri uri =
@@ -741,6 +748,32 @@ public final class BatchScanPipeline {
       idx++;
     }
     return export.handle(pages.size());
+  }
+
+  /**
+   * Adds the "export OCR as TXT" file next to the exported document, as the original's inbox export
+   * does ({@code ExportFragment#startTxtExport} / {@code exportTxtToInbox}): nothing without OCR
+   * text, not indexed in the library. A failure never fails the document export.
+   */
+  private ExportHandle withTxt(List<Page> pages, ExportHandle handle, ExportBuilder export) {
+    String text = joinedOcr(pages);
+    if (text == null) return handle;
+    Uri uri = null;
+    try {
+      String base =
+          export.seriesBase != null ? export.seriesBase : displayBaseName(export.uris.get(0));
+      uri = export.createFile("text/plain", base, ".txt");
+      try (OutputStream os = FileUtils.openOutputStreamTruncating(app.getContentResolver(), uri)) {
+        if (os == null) throw new IOException("cannot open TXT output");
+        os.write(text.getBytes(StandardCharsets.UTF_8));
+      }
+      return export.handle(handle.pageCount());
+    } catch (Exception e) {
+      Log.w(TAG, "TXT export failed", e);
+      // Kept in the handle if it cannot be deleted now, so that unexport tries again
+      if (uri != null && deleteDocument(uri)) export.uris.remove(uri);
+      return export.handle(handle.pageCount());
+    }
   }
 
   /** Full-resolution page from its persisted {@code page.jpg}; the caller recycles it. */
@@ -795,9 +828,8 @@ public final class BatchScanPipeline {
    * ui/export/ExportFragment} (~l.1680-1710) and {@code performJpegExport}; changes there must be
    * mirrored here.
    */
-  private Uri writeExport(Bitmap bmp, @Nullable List<RecognizedWord> words, Uri target)
-      throws Exception {
-    boolean jpeg = settings.isJpeg();
+  private Uri writeExport(
+      Bitmap bmp, @Nullable List<RecognizedWord> words, Uri target, boolean jpeg) throws Exception {
     Uri out;
     if (jpeg) {
       out = JpegExporter.export(app, bmp, jpegOptions(), target);

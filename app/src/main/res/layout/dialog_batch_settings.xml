@@ -42,43 +42,6 @@
                 android:layout_height="wrap_content"
                 android:text="@string/batch_memorize"/>
 
-        <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/batch_switch_ocr"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:minHeight="48dp"
-                android:text="@string/batch_ocr"/>
-
-        <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/batch_format"
-                android:textStyle="bold"/>
-
-        <RadioGroup
-                android:id="@+id/batch_rg_format"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal">
-
-            <RadioButton
-                    android:id="@+id/batch_rb_pdf"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:layout_marginEnd="24dp"
-                    android:text="@string/batch_format_pdf"/>
-
-            <RadioButton
-                    android:id="@+id/batch_rb_jpeg"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/batch_format_jpeg"/>
-        </RadioGroup>
-
         <LinearLayout
                 android:id="@+id/batch_jpeg_multipage_group"
                 android:layout_width="match_parent"
@@ -111,26 +74,20 @@
                         android:minHeight="48dp"
                         android:text="@string/batch_jpeg_multipage_zip"/>
 
-                <RadioButton
-                        android:id="@+id/batch_rb_multi_pdf"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/batch_format_pdf"/>
             </RadioGroup>
         </LinearLayout>
 
-        <TextView
-                android:id="@+id/batch_inbox_label"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"/>
-
         <Button
-                android:id="@+id/batch_btn_choose_inbox"
+                android:id="@+id/batch_btn_app_options"
                 style="@style/Widget.MakeACopy.Button.Tonal"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/batch_choose_inbox"/>
+                android:layout_marginTop="16dp"
+                android:text="@string/batch_app_options"/>
+
+        <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/batch_app_options_hint"/>
     </LinearLayout>
 </ScrollView>

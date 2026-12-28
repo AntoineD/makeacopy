@@ -10,9 +10,8 @@
 package de.schliweb.makeacopy.batch;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -88,7 +87,7 @@ public class BatchScanSettingsInstrumentedTest {
 
   @Test
   public void fixedCornersScaleToAnotherResolution() {
-    settings.setFixedCornersFromPixels(quad(100, 200, 900, 220, 880, 1400, 120, 1380), 1000, 1600);
+    settings.setFixedCornersFromPixels(quad(100, 200, 900, 220, 880, 1400, 120, 1380), 1000, 1600, 1f);
     assertQuad(
         quad(200, 100, 1800, 110, 1760, 700, 240, 690),
         new BatchScanSettings(context).getFixedCornersPixels(2000, 800));
@@ -109,10 +108,9 @@ public class BatchScanSettingsInstrumentedTest {
   @Test
   public void defaults() {
     assertEquals(BatchScanSettings.CropMode.AUTO, settings.getCropMode());
-    assertFalse(settings.isOcrEnabled());
-    assertFalse(settings.isJpeg());
     assertEquals(BatchScanSettings.JpegMultiPage.NUMBERED, settings.getJpegMultiPage());
     assertNull(settings.getFixedCorners());
+    assertEquals(1f, settings.getFixedZoom(), 0f);
   }
 
   @Test
@@ -120,6 +118,27 @@ public class BatchScanSettingsInstrumentedTest {
     store("crop_mode", "MAGIC");
     store("jpeg_multipage", "TIFF");
     assertEquals(BatchScanSettings.CropMode.AUTO, settings.getCropMode());
+    assertEquals(BatchScanSettings.JpegMultiPage.NUMBERED, settings.getJpegMultiPage());
+  }
+
+  @Test
+  public void fixedZoomIsStoredWithTheCorners() {
+    settings.setFixedCornersFromPixels(quad(0, 0, 10, 0, 10, 10, 0, 10), 10, 10, 2.5f);
+    assertEquals(2.5f, new BatchScanSettings(context).getFixedZoom(), 0f);
+    settings.setFixedCornersFromPixels(quad(0, 0, 10, 0, 10, 10, 0, 10), 10, 10, 1f);
+    assertEquals(1f, settings.getFixedZoom(), 0f);
+  }
+
+  @Test
+  public void framingStoredBeforeTheZoomWasAt1x() {
+    store("fixed_corners", "0,0,1,0,1,1,0,1");
+    assertNotNull(settings.getFixedCorners());
+    assertEquals(1f, settings.getFixedZoom(), 0f);
+  }
+
+  @Test
+  public void formerPdfMultiPageValueFallsBackToNumbered() {
+    store("jpeg_multipage", "PDF");
     assertEquals(BatchScanSettings.JpegMultiPage.NUMBERED, settings.getJpegMultiPage());
   }
 
@@ -134,14 +153,5 @@ public class BatchScanSettingsInstrumentedTest {
       settings.setJpegMultiPage(mode);
       assertEquals(mode, other.getJpegMultiPage());
     }
-    for (boolean value : new boolean[] {true, false}) {
-      settings.setOcrEnabled(value);
-      assertEquals(value, other.isOcrEnabled());
-      settings.setJpeg(value);
-      assertEquals(value, other.isJpeg());
-    }
-    settings.setOcrEnabled(true);
-    assertTrue(other.isOcrEnabled());
-    assertFalse("the two switches are independent", other.isJpeg());
   }
 }

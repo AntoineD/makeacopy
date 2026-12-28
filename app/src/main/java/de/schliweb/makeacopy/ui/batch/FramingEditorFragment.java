@@ -50,6 +50,9 @@ public class FramingEditorFragment extends Fragment {
   private static final String TAG = "FramingEditorFragment";
   public static final String ARG_PATH = "capture_path";
 
+  /** Zoom ratio of the reference capture. */
+  public static final String ARG_ZOOM = "capture_zoom";
+
   /** Fragment Result API key and fields used to report the outcome to the batch screen. */
   public static final String RESULT_KEY = "batch_framing_result";
 
@@ -157,7 +160,8 @@ public class FramingEditorFragment extends Fragment {
       return;
     }
     BatchScanSettings settings = new BatchScanSettings(requireContext());
-    settings.setFixedCornersFromPixels(img, bmp.getWidth(), bmp.getHeight());
+    float zoom = getArguments() != null ? getArguments().getFloat(ARG_ZOOM, 1f) : 1f;
+    settings.setFixedCornersFromPixels(img, bmp.getWidth(), bmp.getHeight(), zoom);
     settings.setCropMode(BatchScanSettings.CropMode.FIXED);
     finish(OUTCOME_SAVED);
   }
