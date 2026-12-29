@@ -33,6 +33,7 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.ColorInt;
@@ -271,6 +272,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     view.findViewById(R.id.batch_button_done)
         .setOnClickListener(v -> handleCommand(VoiceCommand.TERMINE));
     view.findViewById(R.id.batch_button_settings).setOnClickListener(v -> showSettings());
+    setupBackHandling();
 
     requireActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     if (hasCameraPermission()) {
@@ -859,6 +861,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onError(String message) {
     voiceState = VoiceState.STOPPED;
+    // "reprends" can no longer be heard: leave the pause, or the scan buttons would stay disabled
+    if (sm.getState() == BatchScanStateMachine.State.PAUSED) sm.onCommand(VoiceCommand.REPRENDS);
     if (isViewAlive()) {
       setStatus(getString(R.string.batch_voice_error, message));
       if (feedback != null) feedback.error();
@@ -930,6 +934,27 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           if (takeExitAfterCapture()) exit();
         },
         msg -> failCapture(msg, request));
+  }
+
+  /**
+   * Back leaves like "terminé": during a capture only once the page is queued, or it would be lost.
+   * A second Back leaves at once.
+   */
+  private void setupBackHandling() {
+    requireActivity()
+        .getOnBackPressedDispatcher()
+        .addCallback(
+            getViewLifecycleOwner(),
+            new OnBackPressedCallback(true) {
+              @Override
+              public void handleOnBackPressed() {
+                if (sm.getState() == BatchScanStateMachine.State.CAPTURING && !sm.isExitPending()) {
+                  handleCommand(VoiceCommand.TERMINE);
+                } else {
+                  exit();
+                }
+              }
+            });
   }
 
   private void exit() {
@@ -1078,9 +1103,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     List<List<String>> pending = journal.load();
     if (pending.isEmpty()) return;
     CompletedScansRegistry registry = CompletedScansRegistry.get(appCtx);
+    // Registry unreadable or damaged: a page it does not list is unknown, not gone. Such documents
+    // stay in the journal for a later start.
+    final List<List<String>> unknown =
+        registry.isTrustworthy()
+            ? List.of()
+            : BatchExportJournal.withUnknownPages(pending, id -> registry.findById(id) != null);
+    List<List<String>> todo = new ArrayList<>(pending);
+    todo.removeAll(unknown);
     BatchExportJournal.Recovery r =
         BatchExportJournal.<BatchScanPipeline.Page>recover(
-            pending,
+            todo,
             id -> {
               CompletedScan scan = registry.findById(id);
               return scan == null ? null : BatchScanPipeline.Page.fromPersisted(scan);
@@ -1096,10 +1129,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             },
             stillPending -> {
               // After each document: a kill mid-recovery must not export a document twice
-              recoveryFailed = new ArrayList<>(stillPending);
+              recoveryFailed = new ArrayList<>(unknown);
+              recoveryFailed.addAll(stillPending);
               syncJournal();
             });
-    recoveryFailed = new ArrayList<>(r.remaining());
+    recoveryFailed = new ArrayList<>(unknown);
+    recoveryFailed.addAll(r.remaining());
     syncJournal();
     if (r.recovered() == 0 && r.failed() == 0) return;
     StringBuilder sb = new StringBuilder();
@@ -1143,9 +1178,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               break;
             default:
               pipeline.undoPage(u.removed());
+              // Before its files are deleted: a kill in between must not lose the reopened document
+              syncJournal();
               // The previous document is open again: its export is redone when it closes
               boolean deleted = u.reopenedHandle() == null || pipeline.unexport(u.reopenedHandle());
-              syncJournal();
               msg = appCtx.getString(R.string.batch_last_undone);
               if (!deleted) {
                 // The old file stays in the inbox: the re-export will make a duplicate

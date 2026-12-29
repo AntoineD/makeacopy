@@ -103,6 +103,9 @@ public final class VoiceCommandListener {
   }
 
   private void startRecognition() {
+    // Vosk posts its callbacks to the main thread, so one can still arrive after stop(): the
+    // generation has to be the one of this session, not the one at the time of the callback.
+    final int gen = generation;
     try {
       recognizer = new Recognizer(model, SAMPLE_RATE, VoiceCommand.GRAMMAR_JSON);
       speechService = new SpeechService(recognizer, SAMPLE_RATE);
@@ -115,7 +118,6 @@ public final class VoiceCommandListener {
             public void onResult(String hypothesis) {
               VoiceCommand c = VoiceCommand.parse(hypothesis);
               if (c == null) return;
-              final int gen = generation;
               main.post(
                   () -> {
                     if (gen == generation) callback.onCommand(c);
@@ -131,6 +133,7 @@ public final class VoiceCommandListener {
               // Recognizer thread: tear down on main (stop() joins that thread), then report.
               main.post(
                   () -> {
+                    if (gen != generation) return; // session already stopped
                     stop();
                     callback.onError(String.valueOf(exception.getMessage()));
                   });

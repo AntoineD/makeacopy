@@ -20,6 +20,7 @@ import androidx.annotation.Nullable;
 import androidx.documentfile.provider.DocumentFile;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
+import de.schliweb.makeacopy.jobs.OcrBackgroundJobs;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.ui.export.BackgroundOcr;
@@ -41,9 +42,11 @@ import de.schliweb.makeacopy.utils.image.ImageOps;
 import de.schliweb.makeacopy.utils.infra.FileUtils;
 import de.schliweb.makeacopy.utils.ocr.MultiColumnOcrPrefs;
 import de.schliweb.makeacopy.utils.ocr.OCRHelper;
+import de.schliweb.makeacopy.utils.ocr.OCRPostProcessor;
 import de.schliweb.makeacopy.utils.ocr.OcrRecognitionPipeline;
 import de.schliweb.makeacopy.utils.ocr.PageOcrFiles;
 import de.schliweb.makeacopy.utils.ocr.RecognizedWord;
+import de.schliweb.makeacopy.utils.ocr.VerticalTextLayoutPolicy;
 import de.schliweb.makeacopy.utils.ocr.WordsJson;
 import java.io.File;
 import java.io.IOException;
@@ -362,12 +365,24 @@ public final class BatchScanPipeline {
         t = SystemClock.elapsedRealtime();
         try {
           OcrRecognitionPipeline.Attempt best =
-              OcrRecognitionPipeline.recognizeBestRotation(
-                      ocrHelper(), warped, new OcrRecognitionPipeline.Options(false), () -> false)
-                  .best();
-          if (best != null && best.result() != null) {
-            ocrText = best.result().text;
+              preferZeroRotationForVerticalText(
+                  OcrRecognitionPipeline.recognizeBestRotation(
+                      ocrHelper(), warped, OcrBackgroundJobs.readJobPrefs(app), () -> false));
+          if (best != null && OcrRecognitionPipeline.hasContent(best.result())) {
+            if (best.extraRotation() != 0) {
+              // "OCR auto-rotate (also apply to export)": the words are in the coordinates of the
+              // turned page, so the page is turned with them
+              Bitmap upright = OcrRecognitionPipeline.rotateBitmap(warped, best.extraRotation());
+              if (upright != warped) recycle(warped);
+              warped = upright;
+            }
             words = best.result().words;
+            // As the OCR screen: the text follows the page layout (lines, columns if asked for),
+            // not the order in which the boxes were detected
+            ocrText =
+                words != null && !words.isEmpty()
+                    ? OCRPostProcessor.wordsToText(words, MultiColumnOcrPrefs.isEnabled(app))
+                    : best.result().text;
           }
         } catch (Throwable e) {
           Log.w(TAG, "OCR failed, exporting without text layer", e);
@@ -548,10 +563,26 @@ public final class BatchScanPipeline {
     }
   }
 
+  /** Mirrors {@code OCRFragment#preferZeroRotationForVerticalText}; keep in sync. */
+  @Nullable
+  private static OcrRecognitionPipeline.Attempt preferZeroRotationForVerticalText(
+      OcrRecognitionPipeline.Outcome outcome) {
+    OcrRecognitionPipeline.Attempt best = outcome.best();
+    OcrRecognitionPipeline.Attempt zero = outcome.zero();
+    if (best == null || zero == null) return best;
+    return VerticalTextLayoutPolicy.shouldPreferZeroRotation(
+            best.extraRotation(),
+            OcrRecognitionPipeline.hasContent(zero.result()),
+            zero.result().words)
+        ? zero
+        : best;
+  }
+
   private OCRHelper ocrHelper() {
     if (ocrHelper == null) {
       ocrHelper = new OCRHelper(app);
-      ocrHelper.setLanguage(BackgroundOcr.language(app));
+      // Language and "Best OCR quality", as every other OCR run of the app
+      OcrBackgroundJobs.configureHelper(app, ocrHelper, BackgroundOcr.language(app));
     }
     return ocrHelper;
   }
@@ -576,7 +607,8 @@ public final class BatchScanPipeline {
     Uri target =
         InboxExporter.createFileInInbox(app, requireInboxTree(), mime, baseName, extension);
     if (target == null) throw new PipelineException("cannot create inbox file", Reason.OTHER);
-    return target;
+    // As ExportFragment#startInboxExport: some providers strip the extension on creation
+    return FileUtils.ensureExtension(app, target, extension);
   }
 
   /**

@@ -205,6 +205,16 @@ public class BatchExportJournalTest {
   }
 
   @Test
+  public void withUnknownPagesSelectsDocumentsMissingAtLeastOnePage() {
+    Set<String> known = Set.of("a", "b", "c");
+    assertEquals(
+        List.of(List.of("a", "x"), List.of("y")),
+        BatchExportJournal.withUnknownPages(
+            List.of(List.of("a", "b"), List.of("a", "x"), List.of("y"), List.of("c")),
+            known::contains));
+  }
+
+  @Test
   public void recoverTreatsExceptionAsFailure() {
     BatchExportJournal.Recovery r =
         BatchExportJournal.recover(

@@ -229,7 +229,7 @@ public final class OcrBackgroundJobs {
   }
 
   /** Applies the language and the detection quality option (mirrors OCRFragment). */
-  private static void configureHelper(Context app, OCRHelper helper, String languageOpt) {
+  public static void configureHelper(Context app, OCRHelper helper, String languageOpt) {
     // "Best OCR quality" (default on) applies to every OCR run, not only to the OCR screen;
     // without it the job detected at the lower resolution and found fewer small lines.
     boolean bestOcr = true;
@@ -253,7 +253,7 @@ public final class OcrBackgroundJobs {
     }
   }
 
-  private static OcrRecognitionPipeline.Options readJobPrefs(Context app) {
+  public static OcrRecognitionPipeline.Options readJobPrefs(Context app) {
     try {
       SharedPreferences sp = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
       return new OcrRecognitionPipeline.Options(

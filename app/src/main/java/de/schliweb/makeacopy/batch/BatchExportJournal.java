@@ -153,6 +153,21 @@ public final class BatchExportJournal {
     return out;
   }
 
+  /**
+   * The documents with at least one page {@code known} rejects. While the registry index cannot be
+   * trusted such a page may still exist, so these documents have to stay in the journal instead of
+   * going through {@link #recover}, which drops unknown pages.
+   */
+  @NonNull
+  public static List<List<String>> withUnknownPages(
+      @NonNull List<List<String>> documents, @NonNull Predicate<String> known) {
+    List<List<String>> out = new ArrayList<>();
+    for (List<String> doc : documents) {
+      if (!doc.stream().allMatch(known)) out.add(doc);
+    }
+    return out;
+  }
+
   /** The failed documents so far followed by the documents from index {@code next} on. */
   private static List<List<String>> stillPending(
       List<List<String>> failed, List<List<String>> todo, int next) {
