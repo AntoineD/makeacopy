@@ -4,7 +4,8 @@
 set -euo pipefail
 
 NAME="vosk-model-small-fr-0.22"
-SHA256="${VOSK_MODEL_SHA256:-}"   # optional pin
+# Pinned checksum of the archive; override VOSK_MODEL_SHA256 when changing NAME.
+SHA256="${VOSK_MODEL_SHA256:-cabf6180e177eb9b3a9a9d43a437bd5e549f3a7d09525e5d69a3fed787be12ad}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/app/src/main/assets/vosk-model-fr"
 TMP="$(mktemp -d)"
@@ -15,7 +16,7 @@ if [ -f "$DEST/uuid" ] && [ "$(cat "$DEST/uuid")" = "$NAME" ]; then
 fi
 
 curl -fL -o "$TMP/model.zip" "https://alphacephei.com/vosk/models/$NAME.zip"
-if [ -n "$SHA256" ]; then echo "$SHA256  $TMP/model.zip" | sha256sum -c -; fi
+echo "$SHA256  $TMP/model.zip" | sha256sum -c -  # a mismatch aborts before unzip (set -e)
 unzip -q "$TMP/model.zip" -d "$TMP/x"
 
 rm -rf "$DEST"

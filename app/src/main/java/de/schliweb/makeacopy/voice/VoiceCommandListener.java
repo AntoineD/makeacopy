@@ -9,7 +9,11 @@
  */
 package de.schliweb.makeacopy.voice;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -17,15 +21,14 @@ import android.util.Log;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import org.vosk.Model;
 import org.vosk.Recognizer;
-import org.vosk.android.RecognitionListener;
-import org.vosk.android.SpeechService;
 import org.vosk.android.StorageService;
 
 /**
  * Offline French command recognition (Vosk, restricted grammar). Callbacks are delivered on the
- * main thread. Only final results ({@code onResult}) are turned into commands.
+ * main thread. Only final results of an utterance are turned into commands.
  */
 public final class VoiceCommandListener {
 
@@ -70,7 +73,7 @@ public final class VoiceCommandListener {
 
   private Model model;
   private Recognizer recognizer;
-  private SpeechService speechService;
+  private Microphone microphone;
   private boolean starting;
   private boolean stopRequested;
   private volatile boolean released; // also read by the loader thread
@@ -79,7 +82,7 @@ public final class VoiceCommandListener {
   private final Runnable unmute =
       () -> {
         unmuteAt = 0;
-        if (speechService != null) speechService.setPause(false);
+        if (microphone != null) microphone.setPause(false);
       };
 
   public VoiceCommandListener(Context context, Callback callback) {
@@ -89,7 +92,7 @@ public final class VoiceCommandListener {
 
   /** Starts listening (loads the model on first use). No-op if already running. */
   public void start() {
-    if (released || speechService != null) return;
+    if (released || microphone != null) return;
     stopRequested = false;
     if (starting) return; // model still unpacking; its callback honors stopRequested
     if (model != null) {
@@ -131,47 +134,34 @@ public final class VoiceCommandListener {
   }
 
   private void startRecognition() {
-    // Vosk posts its callbacks to the main thread, so one can still arrive after stop(): the
-    // generation has to be the one of this session, not the one at the time of the callback.
+    // Results are posted to the main thread, so one can still arrive after stop(): the generation
+    // has to be the one of this session, not the one at the time of the callback.
     final int gen = generation;
     try {
       recognizer = new Recognizer(model, SAMPLE_RATE, VoiceCommand.GRAMMAR_JSON);
-      speechService = new SpeechService(recognizer, SAMPLE_RATE);
-      speechService.startListening(
-          new RecognitionListener() {
-            @Override
-            public void onPartialResult(String hypothesis) {}
-
-            @Override
-            public void onResult(String hypothesis) {
-              VoiceCommand c = VoiceCommand.parse(hypothesis);
-              if (c == null) return;
-              main.post(
-                  () -> {
-                    if (gen == generation) callback.onCommand(c);
-                  });
-            }
-
-            @Override
-            public void onFinalResult(String hypothesis) {}
-
-            @Override
-            public void onError(Exception exception) {
-              Log.w(TAG, "Recognition error", exception);
-              // Recognizer thread: tear down on main (stop() joins that thread), then report.
-              main.post(
-                  () -> {
-                    if (gen != generation) return; // session already stopped
-                    stop();
-                    callback.onError(String.valueOf(exception.getMessage()));
-                  });
-            }
-
-            @Override
-            public void onTimeout() {}
-          });
+      microphone =
+          new Microphone(
+              recognizer,
+              hypothesis -> {
+                VoiceCommand c = VoiceCommand.parse(hypothesis);
+                if (c == null) return;
+                main.post(
+                    () -> {
+                      if (gen == generation) callback.onCommand(c);
+                    });
+              },
+              // Microphone thread: tear down on main (stop() joins that thread), then report.
+              message ->
+                  main.post(
+                      () -> {
+                        if (gen != generation) return; // session already stopped
+                        stop();
+                        callback.onError(message);
+                      }));
+      microphone.start();
       callback.onListening();
     } catch (IOException | RuntimeException e) {
+      // RuntimeException includes SecurityException (permission revoked)
       Log.w(TAG, "Cannot start recognition", e);
       stop();
       callback.onError(String.valueOf(e.getMessage()));
@@ -183,9 +173,9 @@ public final class VoiceCommandListener {
    * calls extend the mute.
    */
   public void pause(long ms) {
-    if (speechService == null) return;
+    if (microphone == null) return;
     long until = SystemClock.uptimeMillis() + ms;
-    speechService.setPause(true);
+    microphone.setPause(true);
     if (until <= unmuteAt) return; // an already scheduled unmute is later
     unmuteAt = until;
     main.removeCallbacks(unmute);
@@ -198,14 +188,9 @@ public final class VoiceCommandListener {
     generation++;
     main.removeCallbacks(unmute);
     unmuteAt = 0;
-    if (speechService != null) {
-      try {
-        speechService.cancel();
-        speechService.shutdown();
-      } catch (RuntimeException e) {
-        Log.w(TAG, "stop failed", e);
-      }
-      speechService = null;
+    if (microphone != null) {
+      microphone.close(); // its thread is gone on return: the recognizer can be closed
+      microphone = null;
     }
     if (recognizer != null) {
       recognizer.close();
@@ -220,6 +205,123 @@ public final class VoiceCommandListener {
     if (model != null) {
       model.close();
       model = null;
+    }
+  }
+
+  /**
+   * Reads the microphone on its own thread and feeds the recognizer. Vosk's SpeechService is not
+   * used because its thread throws an uncaught exception when the audio read fails, which kills the
+   * app; here every failure is reported to the listener.
+   */
+  private static final class Microphone {
+
+    private static final int CHUNK_SAMPLES = (int) (SAMPLE_RATE / 5); // 0.2 s
+
+    private final AudioRecord record;
+    private final Thread thread;
+    private final Recognizer recognizer; // owned and closed by the caller
+    private final Consumer<String> onResult;
+    private final Consumer<String> onFailure;
+    private volatile boolean stopped;
+    private volatile boolean paused;
+    private volatile boolean resetPending;
+
+    /**
+     * Opens the microphone and starts recording; {@link #start()} then starts reading. Nothing is
+     * left open if this throws.
+     */
+    @SuppressLint("MissingPermission") // checked by BatchScanFragment before it starts listening
+    Microphone(Recognizer recognizer, Consumer<String> onResult, Consumer<String> onFailure)
+        throws IOException {
+      this.recognizer = recognizer;
+      this.onResult = onResult;
+      this.onFailure = onFailure;
+      int minBytes =
+          AudioRecord.getMinBufferSize(
+              (int) SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+      record =
+          new AudioRecord(
+              MediaRecorder.AudioSource.VOICE_RECOGNITION,
+              (int) SAMPLE_RATE,
+              AudioFormat.CHANNEL_IN_MONO,
+              AudioFormat.ENCODING_PCM_16BIT,
+              Math.max(minBytes, 2 * CHUNK_SAMPLES * Short.BYTES));
+      boolean recording = false;
+      try {
+        if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+          throw new IOException("microphone not available");
+        }
+        record.startRecording();
+        // Does not throw when another app holds the microphone
+        if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+          throw new IOException("microphone not available");
+        }
+        recording = true;
+      } finally {
+        if (!recording) record.release();
+      }
+      thread = new Thread(this::listen, "voice-commands");
+    }
+
+    void start() {
+      thread.start();
+    }
+
+    /** While paused, audio is still read, so that it does not pile up, and discarded. */
+    void setPause(boolean pause) {
+      // Set before unpausing, so the thread sees it with the first chunk it keeps
+      if (!pause) resetPending = true;
+      paused = pause;
+    }
+
+    private void listen() {
+      short[] buffer = new short[CHUNK_SAMPLES];
+      try {
+        while (!stopped) {
+          int n = record.read(buffer, 0, buffer.length);
+          if (stopped) return;
+          if (n < 0) {
+            Log.w(TAG, "Audio read failed: " + n);
+            onFailure.accept("error reading audio buffer (" + n + ")");
+            return;
+          }
+          if (n == 0 || paused) continue;
+          if (resetPending) {
+            // Do not join what was said before a mute with what is said after it
+            resetPending = false;
+            recognizer.reset();
+          }
+          if (recognizer.acceptWaveForm(buffer, n)) onResult.accept(recognizer.getResult());
+        }
+      } catch (Throwable t) { // an uncaught one, native errors included, would kill the app
+        if (stopped) return;
+        Log.w(TAG, "Recognition error", t);
+        onFailure.accept(String.valueOf(t.getMessage()));
+      }
+    }
+
+    /**
+     * Stops the thread and releases the microphone. The thread is finished on return, which the
+     * caller relies on before it frees the native recognizer and model.
+     */
+    void close() {
+      stopped = true;
+      try {
+        record.stop(); // makes a blocking read return at once
+      } catch (RuntimeException e) {
+        Log.w(TAG, "stop failed", e);
+      }
+      boolean interrupted = false;
+      while (true) {
+        try {
+          thread.join();
+          break;
+        } catch (InterruptedException e) {
+          interrupted = true; // giving up here would free memory the thread still uses
+        }
+      }
+      if (interrupted) Thread.currentThread().interrupt();
+      record.release();
     }
   }
 }
