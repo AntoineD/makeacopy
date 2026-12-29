@@ -118,7 +118,8 @@ public class CameraFragment extends Fragment implements SensorEventListener {
   @javax.inject.Inject de.schliweb.makeacopy.ml.docquad.DocQuadRunner docQuadRunner;
 
   private static final String TAG = "CameraFragment";
-  private static final String PREF_EXPOSURE_INDEX = "exposure_compensation_index";
+  // Also read by SavedExposure (voice batch mode)
+  static final String PREF_EXPOSURE_INDEX = "exposure_compensation_index";
   private static final String PREF_CAMERA_ZOOM_RATIO = "camera_zoom_ratio";
   private static final String PREF_MANUAL_FOCUS_PROGRESS = "manual_focus_progress";
   private static final String PREF_MANUAL_FOCUS_POSITION = "manual_focus_position";

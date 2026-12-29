@@ -22,6 +22,8 @@ import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.jobs.OcrBackgroundJobs;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
+import de.schliweb.makeacopy.ui.crop.CropAspectRatio;
+import de.schliweb.makeacopy.ui.crop.CropPrefsHelper;
 import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.ui.export.BackgroundOcr;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
@@ -357,9 +359,7 @@ public final class BatchScanPipeline {
         tm.preview = SystemClock.elapsedRealtime() - t;
       }
       t = SystemClock.elapsedRealtime();
-      warped =
-          ImageOps.applyPerspectiveCorrection(
-              source, resolved.corners(), ImageOps.WarpMode.AUTO_PROJECTIVE, null);
+      warped = warp(source, resolved.corners());
       tm.warp = SystemClock.elapsedRealtime() - t;
       if (warped == null) throw new PipelineException("warp failed", Reason.OTHER);
       if (warped != source) recycle(source);
@@ -546,6 +546,22 @@ public final class BatchScanPipeline {
     return new ResolvedCorners(
         BatchScanSettings.denormalize(lastCornersNormalized, w, h),
         CornersSource.FALLBACK_PREVIOUS);
+  }
+
+  /**
+   * Warps the page with the aspect ratio chosen on the crop screen. Mirrors {@code
+   * CropFragment#warp} without its dewarp model; keep in sync.
+   */
+  private Bitmap warp(Bitmap source, Point[] corners) {
+    if (CropPrefsHelper.getLastAspect(app) == CropAspectRatio.ORIGINAL) {
+      return ImageOps.applyPerspectiveCorrectionLegacyHeuristic(source, corners);
+    }
+    Double ratio = CropPrefsHelper.resolveActiveRatio(app);
+    return ImageOps.applyPerspectiveCorrection(
+        source,
+        corners,
+        ratio != null ? ImageOps.WarpMode.FIXED_RATIO : ImageOps.WarpMode.AUTO_PROJECTIVE,
+        ratio);
   }
 
   /**

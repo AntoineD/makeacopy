@@ -86,6 +86,8 @@ import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
 import de.schliweb.makeacopy.ui.camera.CameraFragment;
 import de.schliweb.makeacopy.ui.camera.FocusRingView;
 import de.schliweb.makeacopy.ui.camera.SavedCameraZoom;
+import de.schliweb.makeacopy.ui.camera.SavedExposure;
+import de.schliweb.makeacopy.ui.camera.SavedTorch;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
 import de.schliweb.makeacopy.utils.geom.Point;
@@ -411,7 +413,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           provider.bindToLifecycle(getViewLifecycleOwner(), zoom.selector(provider), group);
       camera = bound;
       zoomRatio = zoom.apply(bound);
-      // As CameraFragment: CameraX closes the camera when the app is left, zoom falls back to 1x
+      SavedExposure.apply(appCtx, bound);
+      SavedTorch.apply(requireActivity(), bound);
+      // As CameraFragment: CameraX closes the camera when the app is left; zoom, exposure
+      // compensation and lamp are lost
       bound
           .getCameraInfo()
           .getCameraState()
@@ -420,6 +425,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               state -> {
                 if (state.getType() != CameraState.Type.OPEN || camera != bound) return;
                 zoomRatio = zoom.apply(bound);
+                SavedExposure.apply(appCtx, bound);
+                SavedTorch.apply(requireActivity(), bound);
                 updateUi();
               });
       if (cornersOverlay != null) {
@@ -717,6 +724,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               discard(file);
               return;
             }
+            if (camera != null) SavedTorch.apply(requireActivity(), camera); // keeps the wish alive
             exitAfterCapture = exitRequested;
             onFile.accept(file);
             updateUi();
@@ -881,7 +889,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             || command == VoiceCommand.REFAIS)
         && !BatchScanPipeline.isInboxReady(requireContext())) {
       feedback.error();
-      setStatus(getString(R.string.batch_need_inbox));
+      // Not setStatus: while the microphone is on, the status line shows "listening" instead
+      setLast(getString(R.string.batch_need_inbox));
       return;
     }
     if ((command == VoiceCommand.SCAN
@@ -889,7 +898,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             || command == VoiceCommand.REFAIS)
         && isFramingZoomMismatch()) {
       feedback.error();
-      // Not setStatus: the status line shows "listening" instead
       setLast(
           getString(
               R.string.batch_framing_zoom_mismatch,
@@ -1122,7 +1130,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             todo,
             id -> {
               CompletedScan scan = registry.findById(id);
-              return scan == null ? null : BatchScanPipeline.Page.fromPersisted(scan);
+              // Without its image the page is gone too: it would make every export of the
+              // document fail, at each start
+              return scan == null || !hasImage(scan)
+                  ? null
+                  : BatchScanPipeline.Page.fromPersisted(scan);
             },
             pages -> {
               try {
@@ -1153,6 +1165,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     }
     Log.i(TAG, "recovery: " + sb);
     postState(sb.toString(), false, false, r.failed() > 0);
+  }
+
+  private static boolean hasImage(CompletedScan scan) {
+    return scan.filePath() != null && new File(scan.filePath()).isFile();
   }
 
   private String reasonOrUnknown(@Nullable String reason) {

@@ -43,6 +43,8 @@ import de.schliweb.makeacopy.ml.corners.DocQuadDetector;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.settings.SettingsCatalog;
 import de.schliweb.makeacopy.testutil.PdfBoxTesting;
+import de.schliweb.makeacopy.ui.crop.CropAspectRatio;
+import de.schliweb.makeacopy.ui.crop.CropPrefsHelper;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
 import de.schliweb.makeacopy.utils.export.ScanPersister;
@@ -105,6 +107,7 @@ public class BatchScanPipelineInstrumentedTest {
         PrefsSnapshot.takeAndClear(
             context,
             SettingsCatalog.PREFS_VOICE_BATCH,
+            SettingsCatalog.PREFS_CROP,
             ExportPrefsHelper.PREFS_LOCATIONS,
             "export_options");
     registry = CompletedScansRegistry.get(context);
@@ -160,6 +163,13 @@ public class BatchScanPipelineInstrumentedTest {
     assertEquals("warped to the framing", 0.75, stored.getWidth() / (double) stored.getHeight(), .05);
     assertTrue(inbox().isEmpty());
     assertTrue(library.entries.isEmpty());
+  }
+
+  @Test
+  public void aspectRatioOfTheCropScreenIsUsed() throws Exception {
+    CropPrefsHelper.setLastAspect(context, CropAspectRatio.LEGAL);
+    CompletedScan scan = registry.findById(page(RED).scanId());
+    assertEquals(8.5 / 14, scan.widthPx() / (double) scan.heightPx(), .01);
   }
 
   @Test
