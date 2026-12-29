@@ -32,6 +32,9 @@ import lombok.experimental.UtilityClass;
 public class RegistryCleaner {
   private static final String TAG = "RegistryCleaner";
 
+  /** Page directories changed within this time are never removed as orphans. */
+  static final long ORPHAN_MIN_AGE_MS = 10 * 60_000L;
+
   /**
    * Represents a report detailing the outcomes of cleanup operations, such as orphaned directories
    * or files removed during the process.
@@ -203,6 +206,7 @@ public class RegistryCleaner {
     if (children != null) {
       for (File child : children) {
         if (child == null || !child.isDirectory()) continue;
+        if (isTooRecent(child.lastModified(), System.currentTimeMillis())) continue;
         String name = child.getName();
         if (!ids.contains(name) && !sessionReferencedIds.contains(name)) {
           int deleted = deleteDirectoryRecursively(child);
@@ -211,6 +215,15 @@ public class RegistryCleaner {
       }
     }
     return rep;
+  }
+
+  /**
+   * Whether a page directory changed too recently to count as orphaned. A page gets its directory
+   * and files before its registry entry, on a background thread (the voice batch mode keeps saving
+   * queued pages after its screen is left): without an entry it may just not be finished yet.
+   */
+  static boolean isTooRecent(long lastModified, long now) {
+    return now - lastModified < ORPHAN_MIN_AGE_MS;
   }
 
   // Returns number of files deleted (best-effort). Directories count as 1.

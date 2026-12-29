@@ -15,6 +15,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.vosk.Model;
 import org.vosk.Recognizer;
 import org.vosk.android.RecognitionListener;
@@ -30,6 +32,19 @@ public final class VoiceCommandListener {
   private static final String TAG = "VoiceCommandListener";
   private static final String MODEL_ASSET = "vosk-model-fr";
   private static final float SAMPLE_RATE = 16000f;
+
+  /**
+   * One loader thread for all listeners. Each visit of the batch screen creates a new listener; if
+   * the first one is still copying the model out of the assets, a second copy at the same time
+   * would delete the files the first one is writing or loading.
+   */
+  private static final ExecutorService MODEL_LOADER =
+      Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "vosk-model-loader");
+            t.setDaemon(true);
+            return t;
+          });
 
   /** True if the Vosk model was bundled into this build (see scripts/download_vosk_model_fr.sh). */
   public static boolean isModelBundled(Context context) {
@@ -58,7 +73,7 @@ public final class VoiceCommandListener {
   private SpeechService speechService;
   private boolean starting;
   private boolean stopRequested;
-  private boolean released;
+  private volatile boolean released; // also read by the loader thread
   private int generation; // bumped by stop(); drops commands queued before it
   private long unmuteAt;
   private final Runnable unmute =
@@ -82,24 +97,37 @@ public final class VoiceCommandListener {
       return;
     }
     starting = true;
-    StorageService.unpack(
-        appContext,
-        MODEL_ASSET,
-        "model",
-        m -> {
-          starting = false;
-          if (released) {
-            m.close();
-            return;
-          }
-          model = m;
-          if (stopRequested) return; // stopped meanwhile: keep model, do not open the mic
-          startRecognition();
-        },
-        e -> {
-          starting = false;
-          callback.onError("Model: " + e.getMessage());
-        });
+    MODEL_LOADER.execute(this::loadModel);
+  }
+
+  /** Loader thread: copies the model to the app storage if needed, loads it and reports on main. */
+  private void loadModel() {
+    if (released) return;
+    try {
+      String path = StorageService.sync(appContext, MODEL_ASSET, "model");
+      if (released) return; // the copy is complete and stays for the next listener
+      Model loaded = new Model(path);
+      main.post(() -> onModelLoaded(loaded));
+    } catch (IOException | RuntimeException | LinkageError e) {
+      Log.w(TAG, "Cannot load the model", e);
+      main.post(
+          () -> {
+            starting = false;
+            // The screen may already use another listener, which this failure does not concern
+            if (!released) callback.onError("Model: " + e.getMessage());
+          });
+    }
+  }
+
+  private void onModelLoaded(Model loaded) {
+    starting = false;
+    if (released) {
+      loaded.close();
+      return;
+    }
+    model = loaded;
+    if (stopRequested) return; // stopped meanwhile: keep model, do not open the mic
+    startRecognition();
   }
 
   private void startRecognition() {
