@@ -46,6 +46,8 @@
     <string name="batch_page_saved">Page %1$d enregistrée (document en cours)</string>
     <string name="batch_page_replaced">Page %1$d remplacée (document en cours)</string>
     <string name="batch_page_without_text">Échec de la reconnaissance de texte : page sans texte cherchable</string>
+    <string name="batch_page_blurry">Photo peut-être floue — dites « refais » pour la reprendre</string>
+    <string name="batch_page_crop_guessed">Bords non trouvés, cadrage précédent utilisé — dites « refais » pour la reprendre</string>
     <string name="batch_exported">Exporté : %1$s (%2$d pages)</string>
     <string name="batch_export_failed">Échec de l\'export du document : %1$s</string>
     <string name="batch_jpeg_multipage">Documents JPEG de plusieurs pages</string>

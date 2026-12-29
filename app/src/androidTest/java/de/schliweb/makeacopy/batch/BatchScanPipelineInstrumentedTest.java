@@ -156,6 +156,7 @@ public class BatchScanPipelineInstrumentedTest {
 
     assertTrue("capture left to the caller", capture.exists());
     assertEquals(BatchCaptureStore.pageId(capture), page.scanId());
+    assertFalse("fixed framing", page.cropGuessed());
     CompletedScan scan = registry.findById(page.scanId());
     assertNotNull(scan);
     Bitmap stored = BitmapFactory.decodeFile(scan.filePath());
@@ -642,7 +643,7 @@ public class BatchScanPipelineInstrumentedTest {
   @Test
   public void autoModeReusesThePreviousCorners() throws Exception {
     Detections detections = useAutoPipeline(realRunner());
-    process(capture(Color.rgb(245, 245, 240), true));
+    assertFalse(process(capture(Color.rgb(245, 245, 240), true)).cropGuessed());
 
     BatchScanPipeline.Page blank;
     try {
@@ -665,6 +666,7 @@ public class BatchScanPipelineInstrumentedTest {
       assertEquals("y " + i + ": " + detections, first.y, second.y, 2);
     }
     assertNotNull(registry.findById(blank.scanId()));
+    assertTrue(detections.toString(), blank.cropGuessed());
   }
 
   @Test

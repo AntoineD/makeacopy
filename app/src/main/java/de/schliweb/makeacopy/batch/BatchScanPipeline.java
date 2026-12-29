@@ -99,6 +99,7 @@ public final class BatchScanPipeline {
     private List<RecognizedWord> words;
     private Bitmap warped;
     private boolean ocrFailed;
+    private boolean cropGuessed;
 
     Page(
         CompletedScan persisted,
@@ -126,6 +127,11 @@ public final class BatchScanPipeline {
     /** OCR was on but failed: the page is saved without text. Not known for a recovered page. */
     public boolean ocrFailed() {
       return ocrFailed;
+    }
+
+    /** No edges found: cropped with an earlier page's corners. Not known for a recovered page. */
+    public boolean cropGuessed() {
+      return cropGuessed;
     }
 
     /** Idempotent; executor thread only. */
@@ -433,6 +439,7 @@ public final class BatchScanPipeline {
       Log.i(TAG, tm.format("page timings ms: total="));
       Page page = new Page(persisted, ocrText, words, warped);
       page.ocrFailed = ocrFailed;
+      page.cropGuessed = resolved.source() == CornersSource.FALLBACK_PREVIOUS;
       warped = null; // ownership passes to the page
       return page;
     } catch (Throwable e) {

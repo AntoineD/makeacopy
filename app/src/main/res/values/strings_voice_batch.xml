@@ -46,6 +46,8 @@
     <string name="batch_page_saved">Page %1$d saved (document in progress)</string>
     <string name="batch_page_replaced">Page %1$d replaced (document in progress)</string>
     <string name="batch_page_without_text">Text recognition failed: this page has no searchable text</string>
+    <string name="batch_page_blurry">Photo may be blurry — say \"refais\" to retake it</string>
+    <string name="batch_page_crop_guessed">No edges found, previous framing used — say \"refais\" to retake it</string>
     <string name="batch_exported">Exported: %1$s (%2$d pages)</string>
     <string name="batch_export_failed">Document export failed: %1$s</string>
     <string name="batch_jpeg_multipage">Multi-page JPEG documents</string>

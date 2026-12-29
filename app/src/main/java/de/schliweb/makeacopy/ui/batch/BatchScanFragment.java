@@ -125,6 +125,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   /** Shared with the pipeline so one logcat filter shows capture and processing timings. */
   private static final String TIMING_TAG = "BatchScanPipeline";
 
+  private static final long FOCUS_RETRY_TIMEOUT_MS = 2000;
+
   /** How long the detected framing stays visible after a page's corners are resolved. */
   private static final long DETECTION_PREVIEW_MS = 1500;
 
@@ -701,15 +703,18 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     }
   }
 
+  /** A picture was taken. */
+  private interface Captured {
+    void accept(File file, boolean exitRequested, boolean focusMissed);
+  }
+
   /**
    * Takes one picture into a file of {@code newFile}; the caller of {@code onFile} owns (deletes)
    * the file. Both callbacks are told whether "terminé" was heard during the capture, so that the
    * screen is left once they have dealt with it.
    */
   private void capture(
-      Callable<File> newFile,
-      BiConsumer<File, Boolean> onFile,
-      BiConsumer<String, Boolean> onFail) {
+      Callable<File> newFile, Captured onFile, BiConsumer<String, Boolean> onFail) {
     if (imageCapture == null) {
       captureFailed(appCtx.getString(R.string.batch_reason_camera_not_ready), onFail);
       return;
@@ -729,23 +734,50 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     previewShown = false;
     syncLiveAnalysis();
     final ImageCapture ic = imageCapture;
-    // Pre-capture AF/AE/AWB lock as in CameraFragment#captureImage (no manual focus in batch).
-    // The shot is taken whether or not the lock succeeds.
-    if (camera != null && previewView != null) {
-      MeteringPoint center =
-          previewView
-              .getMeteringPointFactory()
-              .createPoint(previewView.getWidth() / 2f, previewView.getHeight() / 2f);
-      ListenableFuture<FocusMeteringResult> fut =
-          camera
-              .getCameraControl()
-              .startFocusAndMetering(CameraFragment.buildPreCaptureMeteringAction(center, false));
-      fut.addListener(
-          () -> takePicture(ic, file, onFile, onFail, tCommand),
-          ContextCompat.getMainExecutor(requireContext()));
-    } else {
-      takePicture(ic, file, onFile, onFail, tCommand);
+    // Pre-capture AF/AE/AWB lock as in CameraFragment#captureImage (no manual focus in batch), with
+    // a second attempt when the focus is missed. The shot is taken whatever the outcome.
+    final Camera cam = camera;
+    if (cam == null || previewView == null) {
+      takePicture(ic, file, onFile, onFail, tCommand, PreCaptureFocus.Outcome.NONE);
+      return;
     }
+    MeteringPoint center =
+        previewView
+            .getMeteringPointFactory()
+            .createPoint(previewView.getWidth() / 2f, previewView.getHeight() / 2f);
+    boolean canFocus =
+        cam.getCameraInfo()
+            .isFocusMeteringSupported(
+                new FocusMeteringAction.Builder(center, FocusMeteringAction.FLAG_AF).build());
+    PreCaptureFocus.run(
+        canFocus,
+        () ->
+            cam.getCameraControl()
+                .startFocusAndMetering(CameraFragment.buildPreCaptureMeteringAction(center, false)),
+        // Not on a view destroyed or use cases rebound meanwhile; takePicture then gives up
+        () ->
+            isAdded() && imageCapture == ic
+                ? cam.getCameraControl().startFocusAndMetering(buildRetryMeteringAction(center))
+                : null,
+        ContextCompat.getMainExecutor(requireContext()),
+        focus -> {
+          // The shot comes later than the mute of the command allows for: renew it
+          if (focus == PreCaptureFocus.Outcome.RETRY || focus == PreCaptureFocus.Outcome.MISSED) {
+            voice.pause(BatchFeedback.SHUTTER_MUTE_MS);
+          }
+          takePicture(ic, file, onFile, onFail, tCommand, focus);
+        });
+  }
+
+  /** As CameraFragment#buildPreCaptureMeteringAction, with more time to focus. */
+  private static FocusMeteringAction buildRetryMeteringAction(MeteringPoint center) {
+    return new FocusMeteringAction.Builder(
+            center,
+            FocusMeteringAction.FLAG_AF
+                | FocusMeteringAction.FLAG_AE
+                | FocusMeteringAction.FLAG_AWB)
+        .setAutoCancelDuration(FOCUS_RETRY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build();
   }
 
   /** Every capture that yields no picture ends here. */
@@ -756,9 +788,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private void takePicture(
       ImageCapture ic,
       File file,
-      BiConsumer<File, Boolean> onFile,
+      Captured onFile,
       BiConsumer<String, Boolean> onFail,
-      long tCommand) {
+      long tCommand,
+      PreCaptureFocus.Outcome focus) {
     if (!isAdded() || imageCapture != ic) { // view destroyed while metering
       discard(file);
       captureFailed(appCtx.getString(R.string.batch_reason_camera_not_ready), onFail);
@@ -780,7 +813,9 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                       + " shot_to_saved="
                       + (now - tShot)
                       + " total="
-                      + (now - tCommand));
+                      + (now - tCommand)
+                      + " focus="
+                      + focus.label);
             }
             // Short haptic tick confirms the capture, as in CameraFragment.
             HapticsUtils.vibrateOneShot(getContext(), 30L);
@@ -792,7 +827,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               return;
             }
             if (camera != null) SavedTorch.apply(requireActivity(), camera); // keeps the wish alive
-            onFile.accept(file, exitRequested);
+            onFile.accept(file, exitRequested, focus == PreCaptureFocus.Outcome.MISSED);
             updateUi();
           }
 
@@ -1027,8 +1062,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     final BatchScanSettings.CropSpec crop = settings.currentCropSpec();
     capture(
         captures::create,
-        (file, exitRequested) -> {
-          enqueueProcessing(file, request, crop);
+        (file, exitRequested, focusMissed) -> {
+          enqueueProcessing(file, request, crop, focusMissed);
           // "terminé" came during the capture: leave now that the page is queued for processing
           // (the queue keeps draining; onDestroy then closes and exports the document)
           if (exitRequested) exit();
@@ -1064,7 +1099,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   // ---- processing (single executor thread) ----
 
-  private void enqueueProcessing(File file, Request request, BatchScanSettings.CropSpec crop) {
+  private void enqueueProcessing(
+      File file, Request request, BatchScanSettings.CropSpec crop, boolean focusMissed) {
     sm.onProcessingStarted();
     updateUi();
     if (!isExecutorAlive()) {
@@ -1108,6 +1144,14 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             if (page.ocrFailed()) {
               // The page is kept, but the user is not looking at the screen: the tone tells them
               msg += "\n" + appCtx.getString(R.string.batch_page_without_text);
+              error = true;
+            }
+            if (focusMissed) {
+              msg += "\n" + appCtx.getString(R.string.batch_page_blurry);
+              error = true;
+            }
+            if (page.cropGuessed()) {
+              msg += "\n" + appCtx.getString(R.string.batch_page_crop_guessed);
               error = true;
             }
           } catch (Throwable t) {
@@ -1591,7 +1635,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     final float captureZoom = zoomRatio;
     capture(
         () -> File.createTempFile("batch_", ".jpg", requireContext().getCacheDir()),
-        (file, exitRequested) -> {
+        (file, exitRequested, focusMissed) -> { // a blurry photo shows in the editor
           if (exitRequested) { // "terminé" during the reference capture: just leave
             discard(file);
             exit();
