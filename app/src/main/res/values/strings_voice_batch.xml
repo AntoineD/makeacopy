@@ -56,6 +56,7 @@
     <string name="batch_recovered">Documents recovered and exported: %1$d</string>
     <string name="batch_recovery_failed">Documents not exported (retry at next launch): %1$d</string>
     <string name="batch_recovery_pages_missing">Pages missing from the recovered documents: %1$d</string>
+    <string name="batch_recovery_captures_waiting">Photos not processed yet (retry at next launch): %1$d</string>
     <string name="batch_summary_jpeg_numbered">JPEG (one file per page)</string>
     <string name="batch_summary_jpeg_zip">JPEG (ZIP)</string>
     <string name="batch_summary_ocr">OCR</string>

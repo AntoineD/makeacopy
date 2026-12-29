@@ -287,6 +287,16 @@ public final class CompletedScansRegistry {
   }
 
   /**
+   * Whether the index could be loaded now, so that pages can be saved in it. True also once a
+   * damaged index was set aside: it then lists only the pages saved since (see {@link
+   * #isTrustworthy}).
+   */
+  public synchronized boolean isReadable() {
+    safeLoad();
+    return !unreadable;
+  }
+
+  /**
    * False when the index cannot be relied on to list every page: it could not be read, or a damaged
    * index was set aside. Cleanup paths must not delete or repair anything based on it then.
    */

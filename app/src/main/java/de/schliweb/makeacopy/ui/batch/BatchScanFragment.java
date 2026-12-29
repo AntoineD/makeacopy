@@ -152,6 +152,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   // Captured pages waiting in the queue, on disk so that they survive a process death
   private BatchCaptureStore captures;
+  // The pipeline's fallback corners as last written to the store; executor thread only
+  private double[][] savedCorners;
   // Identifies this session in BatchSessionPages without keeping the fragment reachable
   private final Object sessionToken = new Object();
 
@@ -866,16 +868,21 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     captures.done(file);
   }
 
+  /**
+   * A request that took no page, and that the user heard fail: a failed attempt of the planned
+   * kind, so that "annule" and "suite" treat it as such. The stack is owned by the executor thread.
+   */
+  private void recordFailedAttempt(Request request) {
+    if (!isExecutorAlive()) return;
+    executor.execute(
+        () -> {
+          docs.fail(docs.plan(request));
+          syncJournal(); // a failed "scan" ends the open document
+        });
+  }
+
   private void failCapture(@Nullable String msg, Request request, boolean exitRequested) {
-    // A failed capture is a failed attempt of the planned kind; the stack is owned by the
-    // executor thread.
-    if (isExecutorAlive()) {
-      executor.execute(
-          () -> {
-            docs.fail(docs.plan(request));
-            syncJournal(); // a failed "scan" ends the open document
-          });
-    }
+    recordFailedAttempt(request);
     if (!isViewAlive()) return;
     if (feedback != null) feedback.error();
     setLast(
@@ -945,17 +952,25 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   }
 
   private void handleCommand(VoiceCommand command) {
-    // The commands that take a page need somewhere to put it and a framing that still applies
-    if (command == VoiceCommand.SCAN
-        || command == VoiceCommand.SUITE
-        || command == VoiceCommand.REFAIS) {
+    // The commands that take a page need somewhere to put it and a framing that still applies.
+    // While paused or capturing they are ignored anyway: neither refused aloud nor a failed attempt
+    if (sm.getState() == BatchScanStateMachine.State.IDLE
+        && (command == VoiceCommand.SCAN
+            || command == VoiceCommand.SUITE
+            || command == VoiceCommand.REFAIS)) {
+      Request request =
+          command == VoiceCommand.SCAN
+              ? Request.SCAN
+              : command == VoiceCommand.SUITE ? Request.SUITE : Request.REFAIS;
       if (!BatchScanPipeline.isInboxReady(requireContext())) {
+        recordFailedAttempt(request);
         feedback.error();
         // Not setStatus: while the microphone is on, the status line shows "listening" instead
         setLast(getString(R.string.batch_need_inbox));
         return;
       }
       if (isFramingZoomMismatch()) {
+        recordFailedAttempt(request);
         feedback.error();
         setLast(
             getString(
@@ -1062,6 +1077,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             BatchDocumentStack.Commit<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> c =
                 docs.commit(kind, page);
             syncJournal(); // the page is in the registry: it must be in the journal too
+            saveCorners();
             captures.done(file);
             // pages of a document of two or more pages no longer need their in-memory bitmap
             for (BatchScanPipeline.Page p : c.demoted()) p.releaseBitmap();
@@ -1088,6 +1104,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             else Log.w(TAG, "Processing failed", t);
             docs.fail(kind);
             syncJournal();
+            saveCorners();
             captures.done(file);
             String reason =
                 switch (why) {
@@ -1102,6 +1119,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           }
           postState(msg, true, error);
         });
+  }
+
+  /**
+   * Keeps the fallback corners for the pages still waiting, should the process die (executor
+   * thread).
+   */
+  private void saveCorners() {
+    double[][] corners = pipeline.lastCorners();
+    if (corners == null || corners == savedCorners) return;
+    captures.saveCorners(corners);
+    savedCorners = corners;
   }
 
   /**
@@ -1186,7 +1214,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   /**
    * Processes the captures an earlier process did not get to, and adds them to the journal's
-   * documents (executor thread, registry trustworthy).
+   * documents (executor thread, registry readable).
    */
   private BatchCaptureStore.Replay replayLeftovers(List<List<String>> pending) {
     // Its own pipeline: the corners of old pages must not become this session's fallback
@@ -1196,14 +1224,19 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       return captures.replay(
           pending,
           journal.loadOpenPage(),
-          entry -> {
+          (entry, fallback) -> {
+            replayer.seedCorners(fallback);
             try {
               BatchScanPipeline.Page page = replayer.processPage(entry.photo(), entry.crop());
               page.releaseBitmap();
-              return page.scanId();
+              return new BatchCaptureStore.Result(page.scanId(), false, replayer.lastCorners());
             } catch (BatchScanPipeline.PipelineException e) {
               Log.w(TAG, "Leftover capture failed", e);
-              return null;
+              // The same photo and settings cannot give another answer; anything else may pass
+              boolean definitive =
+                  e.reason == BatchScanPipeline.Reason.NO_DOCUMENT
+                      || e.reason == BatchScanPipeline.Reason.NO_FRAMING;
+              return new BatchCaptureStore.Result(null, definitive, replayer.lastCorners());
             }
           },
           id -> RegistryCleaner.removeEntryAndFiles(appCtx, id),
@@ -1225,13 +1258,19 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     List<List<String>> pending = journal.load();
     CompletedScansRegistry registry = CompletedScansRegistry.get(appCtx);
     int lost = 0;
-    // An untrustworthy registry cannot take new pages reliably: the captures wait for a later start
-    if (registry.isTrustworthy()) {
+    int waiting;
+    // An unreadable registry cannot take new pages: the captures wait for a later start
+    if (registry.isReadable()) {
       BatchCaptureStore.Replay replay = replayLeftovers(pending);
       pending = replay.documents();
       lost = replay.lost();
+      waiting = replay.waiting();
+    } else {
+      waiting = captures.defer(pending);
     }
-    if (pending.isEmpty() && lost == 0) return;
+    // Waiting captures have their own copy now; this session starts without a fallback
+    captures.clearCorners();
+    if (pending.isEmpty() && lost == 0 && waiting == 0) return;
     // Registry unreadable or damaged: a page it does not list is unknown, not gone. Such documents
     // stay in the journal for a later start.
     final List<List<String>> unknown =
@@ -1271,19 +1310,24 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             keep);
     keep.accept(r.remaining());
     final int missing = r.missing() + lost;
-    if (r.recovered() == 0 && r.failed() == 0 && missing == 0) return;
+    // Documents held back because of unknown pages are not exported either
+    final int failed = r.failed() + unknown.size();
+    if (r.recovered() == 0 && failed == 0 && missing == 0 && waiting == 0) return;
     List<String> lines = new ArrayList<>();
     if (r.recovered() > 0) {
       lines.add(appCtx.getString(R.string.batch_recovered, r.recovered()));
     }
-    if (r.failed() > 0) {
-      lines.add(appCtx.getString(R.string.batch_recovery_failed, r.failed()));
+    if (failed > 0) {
+      lines.add(appCtx.getString(R.string.batch_recovery_failed, failed));
     }
     if (missing > 0) {
       lines.add(appCtx.getString(R.string.batch_recovery_pages_missing, missing));
     }
+    if (waiting > 0) {
+      lines.add(appCtx.getString(R.string.batch_recovery_captures_waiting, waiting));
+    }
     Log.i(TAG, "recovery: " + String.join("\n", lines));
-    postState(String.join("\n", lines), false, r.failed() > 0 || missing > 0);
+    postState(String.join("\n", lines), false, failed > 0 || missing > 0 || waiting > 0);
   }
 
   private static boolean hasImage(CompletedScan scan) {

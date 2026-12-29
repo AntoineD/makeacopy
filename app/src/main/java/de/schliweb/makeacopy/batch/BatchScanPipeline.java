@@ -10,14 +10,15 @@
 package de.schliweb.makeacopy.batch;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.documentfile.provider.DocumentFile;
 import de.schliweb.makeacopy.data.CompletedScansRegistry;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
@@ -60,7 +61,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -280,6 +280,17 @@ public final class BatchScanPipeline {
     this.detectionListener = l;
   }
 
+  /** The fallback corners (normalized) of pages without detection, or {@code null}. */
+  @Nullable
+  public double[][] lastCorners() {
+    return lastCornersNormalized;
+  }
+
+  /** Sets the fallback corners, to carry them over to the processing after a process death. */
+  public void seedCorners(@Nullable double[][] corners) {
+    lastCornersNormalized = corners;
+  }
+
   /** Releases the OCR engine. Call on the processing thread after the last page. */
   public void close() {
     if (ocrHelper != null) {
@@ -295,9 +306,11 @@ public final class BatchScanPipeline {
   }
 
   /**
-   * Runs the per-page pipeline for one capture file (deleted afterwards). The page is saved in the
-   * registry but not exported: see {@link #exportDocument}. {@code crop} are the settings of the
-   * time of the capture: the page may have waited in the queue while they were changed.
+   * Runs the per-page pipeline for one capture file. The file is left to the caller, which deletes
+   * it once the page is in the journal or its failure is final. The page is saved in the registry,
+   * under {@link BatchCaptureStore#pageId} (replacing what an earlier, interrupted attempt left),
+   * but not exported: see {@link #exportDocument}. {@code crop} are the settings of the time of the
+   * capture: the page may have waited in the queue while they were changed.
    */
   @NonNull
   public Page processPage(@NonNull File captureFile, @NonNull BatchScanSettings.CropSpec crop)
@@ -386,7 +399,12 @@ public final class BatchScanPipeline {
         tm.ocr = SystemClock.elapsedRealtime() - t;
       }
 
-      scanId = UUID.randomUUID().toString();
+      scanId = BatchCaptureStore.pageId(captureFile);
+      // What a killed attempt left under this id would hide a failed save, or keep its OCR files
+      if (new File(app.getFilesDir(), "scans/" + scanId).exists()
+          || CompletedScansRegistry.get(app).findById(scanId) != null) {
+        RegistryCleaner.removeEntryAndFiles(app, scanId);
+      }
       CompletedScan inMemory =
           new CompletedScan(
               scanId,
@@ -428,8 +446,6 @@ public final class BatchScanPipeline {
       recycle(source);
       recycle(warped);
       recycle(prescaled);
-      //noinspection ResultOfMethodCallIgnored
-      captureFile.delete();
     }
   }
 
@@ -926,9 +942,40 @@ public final class BatchScanPipeline {
       Log.w(TAG, "export delete failed", t);
     }
     // Refused or failed: fine if the file does not exist (any more)
+    return isConfirmedGone(uri);
+  }
+
+  /**
+   * Whether the folder's complete listing lacks the document (exported files are created directly
+   * in the tree root). {@code DocumentFile#exists} would not do: it is false when the query fails
+   * too.
+   */
+  private boolean isConfirmedGone(Uri uri) {
     try {
-      DocumentFile f = DocumentFile.fromSingleUri(app, uri);
-      return f == null || !f.exists();
+      String id = DocumentsContract.getDocumentId(uri);
+      Uri children =
+          DocumentsContract.buildChildDocumentsUriUsingTree(
+              uri, DocumentsContract.getTreeDocumentId(uri));
+      try (Cursor c =
+          app.getContentResolver()
+              .query(
+                  children,
+                  new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID},
+                  null,
+                  null,
+                  null)) {
+        if (c == null) return false;
+        Bundle extras = c.getExtras();
+        if (extras != null
+            && (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+                || extras.getString(DocumentsContract.EXTRA_ERROR) != null)) {
+          return false;
+        }
+        while (c.moveToNext()) {
+          if (id.equals(c.getString(0))) return false;
+        }
+        return true;
+      }
     } catch (Throwable t) {
       Log.w(TAG, "export delete: cannot check existence", t);
       return false;

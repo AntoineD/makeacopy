@@ -20,6 +20,7 @@ import de.schliweb.makeacopy.batch.BatchScanSettings.CropMode;
 import de.schliweb.makeacopy.batch.BatchScanSettings.CropSpec;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -39,6 +40,8 @@ public class BatchCaptureStoreTest {
   private final List<String> deleted = new ArrayList<>();
   private List<List<String>> saved;
   private String savedOpen;
+  private final List<String> processed = new ArrayList<>();
+  private final List<double[][]> seeds = new ArrayList<>();
 
   @Before
   public void setUp() {
@@ -54,17 +57,29 @@ public class BatchCaptureStoreTest {
     return f;
   }
 
-  /** Replays with the page id taken from the photo; "bad" fails. */
+  /**
+   * Replays with the page id taken from the photo. "bad" fails for good, "busy" for now, "boom"
+   * throws; "seen:x" detects corners filled with x and gives the page x.
+   */
   private BatchCaptureStore.Replay replay(List<List<String>> docs, String openId) {
     return store.replay(
         docs,
         openId,
-        e -> {
+        (e, fallback) -> {
           try {
             String id = new String(Files.readAllBytes(e.photo().toPath()), StandardCharsets.UTF_8);
-            return id.equals("bad") ? null : id;
+            processed.add(id);
+            seeds.add(fallback);
+            if (id.equals("boom")) throw new IllegalStateException(id);
+            if (id.equals("bad")) return new BatchCaptureStore.Result(null, true, fallback);
+            if (id.equals("busy")) return new BatchCaptureStore.Result(null, false, fallback);
+            if (id.startsWith("seen:")) {
+              id = id.substring("seen:".length());
+              return new BatchCaptureStore.Result(id, false, corners(Double.parseDouble(id)));
+            }
+            return new BatchCaptureStore.Result(id, false, fallback);
           } catch (IOException ex) {
-            return null;
+            throw new UncheckedIOException(ex);
           }
         },
         deleted::add,
@@ -72,6 +87,14 @@ public class BatchCaptureStoreTest {
           saved = d;
           savedOpen = open;
         });
+  }
+
+  private static double[][] corners(double v) {
+    return new double[][] {{v, v}, {v, v}, {v, v}, {v, v}};
+  }
+
+  private File setAside(File photo) {
+    return new File(new File(photo.getParentFile(), "set_aside"), photo.getName());
   }
 
   @Test
@@ -174,14 +197,129 @@ public class BatchCaptureStoreTest {
   }
 
   @Test
-  public void captureThatNeverFinishesIsGivenUp() throws IOException {
+  public void captureThatNeverFinishesIsSetAsideAtTheLimit() throws IOException {
     File f = leftover(Request.SCAN, "a");
-    store.markAttempt(store.leftovers().get(0));
-    store.markAttempt(store.leftovers().get(0));
+    for (int i = 0; i < 5; i++) store.markAttempt(store.leftovers().get(0));
     BatchCaptureStore.Replay r = replay(List.of(), null);
     assertEquals(1, r.lost());
     assertTrue(r.documents().isEmpty());
+    assertTrue(processed.isEmpty());
     assertFalse(f.exists());
+    assertTrue(setAside(f).isFile());
+    assertTrue(new File(setAside(f).getPath() + ".json").isFile());
+    assertTrue(store.leftovers().isEmpty());
+    assertTrue(setAside(f).isFile());
+  }
+
+  @Test
+  public void temporaryFailureStopsTheReplayAndKeepsTheOrder() throws IOException {
+    leftover(Request.SUITE, "b");
+    File busy = leftover(Request.SUITE, "busy");
+    File later = leftover(Request.SUITE, "c");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), "a");
+    assertEquals(List.of(List.of("a", "b")), r.documents());
+    assertEquals(0, r.lost());
+    assertEquals(2, r.waiting());
+    assertEquals(List.of("b", "busy"), processed);
+    List<BatchCaptureStore.Entry> left = store.leftovers();
+    assertEquals(busy, left.get(0).photo());
+    assertEquals(later, left.get(1).photo());
+    assertEquals(1, left.get(0).attempts());
+    assertEquals(0, left.get(1).attempts());
+  }
+
+  @Test
+  public void stoppingAtOnceKeepsTheOpenDocument() throws IOException {
+    leftover(Request.SUITE, "boom");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("x"), List.of("a")), "a");
+    assertEquals(List.of(List.of("x"), List.of("a")), r.documents());
+    assertEquals(1, r.waiting());
+    assertNull(saved);
+  }
+
+  @Test
+  public void repeatedTemporaryFailureIsSetAsideAndTheReplayGoesOn() throws IOException {
+    File f = leftover(Request.SUITE, "busy");
+    leftover(Request.SUITE, "b");
+    for (int i = 0; i < 4; i++) assertEquals(2, replay(List.of(), null).waiting());
+    BatchCaptureStore.Replay r = replay(List.of(), null);
+    assertEquals(1, r.lost());
+    assertEquals(0, r.waiting());
+    assertEquals(List.of(List.of("b")), r.documents());
+    assertTrue(setAside(f).isFile());
+    assertTrue(store.leftovers().isEmpty());
+  }
+
+  @Test
+  public void committedCaptureIsNotDuplicated() throws IOException {
+    File f = leftover(Request.SCAN, "a");
+    String id = BatchCaptureStore.pageId(f);
+    BatchCaptureStore.Replay r = replay(List.of(List.of(id)), id);
+    assertEquals(List.of(List.of(id)), r.documents());
+    assertEquals(0, r.lost());
+    assertTrue(processed.isEmpty());
+    assertFalse(f.exists());
+  }
+
+  @Test
+  public void committedCaptureBehindAWaitingOneIsDeletedToo() throws IOException {
+    leftover(Request.SUITE, "busy");
+    File committed = leftover(Request.SCAN, "a");
+    String id = BatchCaptureStore.pageId(committed);
+    assertEquals(1, replay(List.of(List.of(id)), id).waiting());
+    assertFalse(committed.exists());
+  }
+
+  @Test
+  public void deferKeepsTheCapturesWithoutCountingAnAttempt() throws IOException {
+    leftover(Request.SCAN, "a");
+    File committed = leftover(Request.SCAN, "b");
+    store.saveCorners(corners(1));
+    assertEquals(1, store.defer(List.of(List.of(BatchCaptureStore.pageId(committed)))));
+    assertFalse(committed.exists());
+    assertEquals(0, store.leftovers().get(0).attempts());
+    assertArrayEquals(corners(1), store.leftovers().get(0).fallback());
+  }
+
+  @Test
+  public void cornersFileRoundTrip() throws IOException {
+    assertNull(store.loadCorners());
+    store.saveCorners(corners(0.25));
+    assertArrayEquals(corners(0.25), store.loadCorners());
+    leftover(Request.SCAN, "a");
+    assertEquals(1, store.leftovers().size());
+    store.clearCorners();
+    assertNull(store.loadCorners());
+  }
+
+  @Test
+  public void replayStartsWithTheSavedCornersAndUpdatesThem() throws IOException {
+    store.saveCorners(corners(1));
+    leftover(Request.SCAN, "a");
+    leftover(Request.SCAN, "seen:2");
+    leftover(Request.SCAN, "c");
+    replay(List.of(), null);
+    assertArrayEquals(corners(1), seeds.get(0));
+    assertArrayEquals(corners(1), seeds.get(1));
+    assertArrayEquals(corners(2), seeds.get(2));
+    assertArrayEquals(corners(2), store.loadCorners());
+  }
+
+  @Test
+  public void waitingCapturesKeepTheirFallbackAndPreferIt() throws IOException {
+    store.saveCorners(corners(1));
+    File busy = leftover(Request.SCAN, "busy");
+    leftover(Request.SCAN, "b");
+    replay(List.of(), null);
+    for (BatchCaptureStore.Entry e : store.leftovers()) {
+      assertArrayEquals(corners(1), e.fallback());
+    }
+    store.saveCorners(corners(2)); // the next session
+    seeds.clear();
+    Files.write(busy.toPath(), "a".getBytes(StandardCharsets.UTF_8));
+    replay(List.of(), null);
+    assertArrayEquals(corners(1), seeds.get(0));
+    assertArrayEquals(corners(1), seeds.get(1));
   }
 
   @Test
@@ -190,6 +328,7 @@ public class BatchCaptureStoreTest {
     Files.write(new File(f.getPath() + ".json").toPath(), new byte[0]);
     assertEquals(1, replay(List.of(), null).lost());
     assertFalse(f.exists());
+    assertTrue(setAside(f).isFile());
   }
 
   @Test

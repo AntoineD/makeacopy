@@ -154,7 +154,8 @@ public class BatchScanPipelineInstrumentedTest {
     File capture = capture(RED, false);
     BatchScanPipeline.Page page = process(capture);
 
-    assertFalse("capture deleted", capture.exists());
+    assertTrue("capture left to the caller", capture.exists());
+    assertEquals(BatchCaptureStore.pageId(capture), page.scanId());
     CompletedScan scan = registry.findById(page.scanId());
     assertNotNull(scan);
     Bitmap stored = BitmapFactory.decodeFile(scan.filePath());
@@ -337,6 +338,36 @@ public class BatchScanPipelineInstrumentedTest {
     assertTrue(inbox().isEmpty());
     // already gone counts as deleted
     assertTrue(pipeline.unexport(handle));
+  }
+
+  @Test
+  public void processingACaptureAgainReplacesItsPage() throws Exception {
+    File capture = capture(RED, false);
+    String first = process(capture).scanId();
+    int count = scanIds().size();
+
+    assertEquals(first, process(capture).scanId());
+    assertEquals(count, scanIds().size());
+  }
+
+  @Test
+  public void alreadyGoneFileCountsAsDeleted() throws Exception {
+    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
+    assertTrue(DocumentsContract.deleteDocument(context.getContentResolver(), handle.uris().get(0)));
+
+    assertTrue(pipeline.unexport(handle));
+  }
+
+  @Test
+  public void failedExistenceCheckCountsAsNotDeleted() throws Exception {
+    BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
+    control(FakeInboxDocumentsProvider.REFUSE_DELETE, "true");
+    control(FakeInboxDocumentsProvider.FAIL_QUERY, "true");
+
+    assertFalse(pipeline.unexport(handle));
+
+    control(FakeInboxDocumentsProvider.FAIL_QUERY, "false");
+    assertEquals(1, inbox().size());
   }
 
   @Test
@@ -649,7 +680,7 @@ public class BatchScanPipelineInstrumentedTest {
     } catch (BatchScanPipeline.PipelineException e) {
       assertEquals(detections.toString(), BatchScanPipeline.Reason.NO_DOCUMENT, e.reason);
     }
-    assertFalse("capture deleted", capture.exists());
+    assertTrue("capture left to the caller", capture.exists());
     assertEquals("registry unchanged", formerScanIds, scanIds());
   }
 
@@ -839,7 +870,7 @@ public class BatchScanPipelineInstrumentedTest {
         assertThrows(
             BatchScanPipeline.PipelineException.class, () -> process(capture));
     assertEquals(reason, e.reason);
-    assertFalse("capture deleted", capture.exists());
+    assertTrue("capture left to the caller", capture.exists());
     assertEquals("registry unchanged", formerScanIds, scanIds());
     assertTrue(inbox().isEmpty());
   }

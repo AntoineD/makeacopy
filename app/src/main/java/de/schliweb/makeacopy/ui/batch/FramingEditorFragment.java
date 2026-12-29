@@ -163,6 +163,16 @@ public class FramingEditorFragment extends Fragment {
           requireContext(), R.string.batch_framing_capture_failed, Toast.LENGTH_SHORT);
       return;
     }
+    // As CropFragment#performCrop: such a quad would be applied to every page
+    if (!TrapezoidSelectionView.isValidImageQuad(img, bmp.getWidth(), bmp.getHeight())) {
+      UIUtils.showToast(
+          requireContext(),
+          getString(
+              R.string
+                  .adjust_the_trapezoid_corners_to_select_the_area_to_crop_then_tap_the_crop_button),
+          Toast.LENGTH_SHORT);
+      return;
+    }
     BatchScanSettings settings = new BatchScanSettings(requireContext());
     float zoom = getArguments() != null ? getArguments().getFloat(ARG_ZOOM, 1f) : 1f;
     settings.setFixedCornersFromPixels(img, bmp.getWidth(), bmp.getHeight(), zoom);

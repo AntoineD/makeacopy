@@ -50,6 +50,9 @@ public class FakeInboxDocumentsProvider extends ContentProvider {
   /** Argument "true": deletions are refused. */
   public static final String REFUSE_DELETE = "test:refuseDelete";
 
+  /** Argument "true": every query fails. */
+  public static final String FAIL_QUERY = "test:failQuery";
+
   /** Equivalent to the hidden {@code DocumentsContract.EXTRA_URI}. */
   private static final String EXTRA_URI = "uri";
 
@@ -60,6 +63,7 @@ public class FakeInboxDocumentsProvider extends ContentProvider {
   private int failCreateFrom;
   private int creations;
   private boolean refuseDelete;
+  private boolean failQuery;
 
   public static Uri treeUri() {
     return DocumentsContract.buildTreeDocumentUri(AUTHORITY, ROOT_ID);
@@ -81,6 +85,7 @@ public class FakeInboxDocumentsProvider extends ContentProvider {
   @Override
   public synchronized Cursor query(
       Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+    if (failQuery) throw new IllegalStateException("query refused");
     MatrixCursor c =
         new MatrixCursor(
             projection != null
@@ -194,6 +199,7 @@ public class FakeInboxDocumentsProvider extends ContentProvider {
         failCreateFrom = 0;
         creations = 0;
         refuseDelete = false;
+        failQuery = false;
         return Bundle.EMPTY;
       case FAIL_CREATE_FROM:
         failCreateFrom = Integer.parseInt(arg);
@@ -201,6 +207,9 @@ public class FakeInboxDocumentsProvider extends ContentProvider {
         return Bundle.EMPTY;
       case REFUSE_DELETE:
         refuseDelete = Boolean.parseBoolean(arg);
+        return Bundle.EMPTY;
+      case FAIL_QUERY:
+        failQuery = Boolean.parseBoolean(arg);
         return Bundle.EMPTY;
       case "android:createDocument":
         return uriResult(
