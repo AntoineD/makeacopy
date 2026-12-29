@@ -22,6 +22,7 @@ import de.schliweb.makeacopy.utils.ocr.RecognizedWord;
 import de.schliweb.makeacopy.utils.ocr.WordsJson;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import lombok.experimental.UtilityClass;
@@ -97,7 +98,10 @@ public final class ScanPersister {
     // The cleaned preview belongs to the old page image
     CleanedPreviewCache.invalidate(dir);
     try (FileOutputStream fos = new FileOutputStream(page)) {
-      baked.compress(Bitmap.CompressFormat.JPEG, PAGE_JPEG_QUALITY, fos);
+      // compress() reports a write error (storage full) only by its result
+      if (!baked.compress(Bitmap.CompressFormat.JPEG, PAGE_JPEG_QUALITY, fos)) {
+        throw new IOException("page image could not be written");
+      }
       fos.flush();
     }
     // Create thumbnail from baked image (no additional rotation)
