@@ -55,9 +55,11 @@ public final class BatchScanSettings {
     prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
   }
 
+  /** The stored mode; {@link CropMode#AUTO} instead of FIXED while no framing is memorized. */
   public CropMode getCropMode() {
     try {
-      return CropMode.valueOf(prefs.getString(KEY_CROP_MODE, CropMode.AUTO.name()));
+      CropMode mode = CropMode.valueOf(prefs.getString(KEY_CROP_MODE, CropMode.AUTO.name()));
+      return mode == CropMode.FIXED && getFixedCorners() == null ? CropMode.AUTO : mode;
     } catch (IllegalArgumentException e) {
       return CropMode.AUTO;
     }

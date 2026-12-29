@@ -22,6 +22,7 @@
     <string name="batch_crop_mode">Cadrage</string>
     <string name="batch_crop_auto">Détection automatique</string>
     <string name="batch_crop_fixed">Cadrage fixe</string>
+    <string name="batch_crop_fixed_unavailable">Cadrage fixe (mémorisez d\'abord un cadrage)</string>
     <string name="batch_memorize">Mémoriser le cadrage</string>
     <string name="batch_framing_saved">Cadrage mémorisé</string>
     <string name="batch_capture_busy">Capture impossible pour le moment</string>

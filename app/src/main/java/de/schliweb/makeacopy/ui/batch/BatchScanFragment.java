@@ -194,6 +194,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   // main thread; documentNumber is 0 if there is no document
   private BatchDocumentStack.Counts counts = new BatchDocumentStack.Counts(0, 0, 0);
   private String lastMessage = "";
+  @Nullable private String refusal; // the last refused command's message; see clearRefusal()
 
   private PreviewView previewView;
   @Nullable private FocusRingView focusRing;
@@ -309,6 +310,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   public void onResume() {
     super.onResume();
     boolean inboxReady = refreshFolderName();
+    if (inboxReady && getString(R.string.batch_need_inbox).equals(refusal)) clearRefusal();
     updateUi();
     pipeline.setDetectionListener(this::onCornersResolved); // preview only while visible
     if (hasCameraPermission()) {
@@ -844,8 +846,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private void onFramingResult(@Nullable String outcome) {
     if (FramingEditorFragment.OUTCOME_SAVED.equals(outcome)) {
       if (feedback != null) feedback.saved();
-      if (isAdded())
-        UIUtils.showToast(requireContext(), R.string.batch_framing_saved, Toast.LENGTH_SHORT);
+      setLast(appCtx.getString(R.string.batch_framing_saved));
     } else if (FramingEditorFragment.OUTCOME_RETAKE.equals(outcome)) {
       // The camera is bound again after the view was recreated; capture once it is ready.
       if (imageCapture != null) memorizeFraming();
@@ -963,22 +964,19 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               ? Request.SCAN
               : command == VoiceCommand.SUITE ? Request.SUITE : Request.REFAIS;
       if (!BatchScanPipeline.isInboxReady(requireContext())) {
-        recordFailedAttempt(request);
-        feedback.error();
-        // Not setStatus: while the microphone is on, the status line shows "listening" instead
-        setLast(getString(R.string.batch_need_inbox));
+        refuse(request, getString(R.string.batch_need_inbox));
         return;
       }
       if (isFramingZoomMismatch()) {
-        recordFailedAttempt(request);
-        feedback.error();
-        setLast(
+        refuse(
+            request,
             getString(
                 R.string.batch_framing_zoom_mismatch,
                 zoomLabel(settings.getFixedZoom()),
                 zoomLabel(zoomRatio)));
         return;
       }
+      clearRefusal();
     }
     BatchScanStateMachine.Action action = sm.onCommand(command);
     if (action != BatchScanStateMachine.Action.NONE
@@ -1007,6 +1005,21 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         break;
     }
     updateUi();
+  }
+
+  /** A command that takes a page is not carried out: tells why. */
+  private void refuse(Request request, String message) {
+    recordFailedAttempt(request);
+    feedback.error();
+    // Not setStatus: while the microphone is on, the status line shows "listening" instead
+    refusal = message;
+    setLast(message);
+  }
+
+  /** Removes the message of a refusal that no longer applies, unless another one replaced it. */
+  private void clearRefusal() {
+    if (lastMessage.equals(refusal)) setLast("");
+    refusal = null;
   }
 
   private void captureFor(Request request) {
@@ -1458,8 +1471,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
     ((RadioButton) v.findViewById(R.id.batch_rb_crop_auto))
         .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.AUTO);
-    ((RadioButton) v.findViewById(R.id.batch_rb_crop_fixed))
-        .setChecked(settings.getCropMode() == BatchScanSettings.CropMode.FIXED);
+    RadioButton fixed = v.findViewById(R.id.batch_rb_crop_fixed);
+    fixed.setChecked(settings.getCropMode() == BatchScanSettings.CropMode.FIXED);
+    if (settings.getFixedCorners() == null) {
+      fixed.setEnabled(false);
+      fixed.setText(R.string.batch_crop_fixed_unavailable);
+    }
     boolean exportAsJpeg = ExportPrefsHelper.isExportAsJpeg(appCtx);
     ((TextView) v.findViewById(R.id.batch_export_format))
         .setText(
@@ -1489,6 +1506,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               id == R.id.batch_rb_crop_fixed
                   ? BatchScanSettings.CropMode.FIXED
                   : BatchScanSettings.CropMode.AUTO);
+          clearRefusal();
           updateUi();
         });
     memorize.setOnClickListener(x -> memorizeFraming());

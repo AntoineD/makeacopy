@@ -113,6 +113,18 @@ public class BatchScanSettingsInstrumentedTest {
   }
 
   @Test
+  public void fixedModeWithoutFramingReadsAsAuto() {
+    settings.setCropMode(BatchScanSettings.CropMode.FIXED);
+    assertEquals(BatchScanSettings.CropMode.AUTO, settings.getCropMode());
+    assertEquals(BatchScanSettings.CropMode.AUTO, settings.currentCropSpec().mode());
+
+    // The stored mode is kept: it applies as soon as there is a framing
+    settings.setFixedCornersFromPixels(quad(0, 0, 10, 0, 10, 10, 0, 10), 10, 10, 1f);
+    assertEquals(BatchScanSettings.CropMode.FIXED, settings.getCropMode());
+    assertEquals(BatchScanSettings.CropMode.FIXED, settings.currentCropSpec().mode());
+  }
+
+  @Test
   public void unknownEnumValuesFallBackToDefaults() {
     store("crop_mode", "MAGIC");
     store("jpeg_multipage", "TIFF");
@@ -144,6 +156,8 @@ public class BatchScanSettingsInstrumentedTest {
   @Test
   public void settersRoundTrip() {
     BatchScanSettings other = new BatchScanSettings(context);
+    // Without a framing FIXED reads as AUTO
+    settings.setFixedCornersFromPixels(quad(0, 0, 10, 0, 10, 10, 0, 10), 10, 10, 1f);
     for (BatchScanSettings.CropMode mode : BatchScanSettings.CropMode.values()) {
       settings.setCropMode(mode);
       assertEquals(mode, other.getCropMode());

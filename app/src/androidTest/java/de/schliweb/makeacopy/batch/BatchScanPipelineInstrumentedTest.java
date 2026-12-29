@@ -175,12 +175,10 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void fixedModeWithoutFramingFails() throws Exception {
-    context
-        .getSharedPreferences(SettingsCatalog.PREFS_VOICE_BATCH, Context.MODE_PRIVATE)
-        .edit()
-        .remove("fixed_corners")
-        .commit();
-    assertProcessingFails(capture(RED, false), BatchScanPipeline.Reason.NO_FRAMING);
+    // The settings no longer give this, but a photo queued by an earlier version can carry it
+    BatchScanSettings.CropSpec crop =
+        new BatchScanSettings.CropSpec(BatchScanSettings.CropMode.FIXED, null);
+    assertProcessingFails(capture(RED, false), crop, BatchScanPipeline.Reason.NO_FRAMING);
   }
 
   @Test
@@ -866,9 +864,14 @@ public class BatchScanPipelineInstrumentedTest {
   }
 
   private void assertProcessingFails(File capture, BatchScanPipeline.Reason reason) {
+    assertProcessingFails(capture, settings.currentCropSpec(), reason);
+  }
+
+  private void assertProcessingFails(
+      File capture, BatchScanSettings.CropSpec crop, BatchScanPipeline.Reason reason) {
     BatchScanPipeline.PipelineException e =
         assertThrows(
-            BatchScanPipeline.PipelineException.class, () -> process(capture));
+            BatchScanPipeline.PipelineException.class, () -> pipeline.processPage(capture, crop));
     assertEquals(reason, e.reason);
     assertTrue("capture left to the caller", capture.exists());
     assertEquals("registry unchanged", formerScanIds, scanIds());

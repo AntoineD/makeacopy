@@ -22,6 +22,7 @@
     <string name="batch_crop_mode">Framing</string>
     <string name="batch_crop_auto">Automatic detection</string>
     <string name="batch_crop_fixed">Fixed framing</string>
+    <string name="batch_crop_fixed_unavailable">Fixed framing (memorize a framing first)</string>
     <string name="batch_memorize">Memorize framing</string>
     <string name="batch_framing_saved">Framing memorized</string>
     <string name="batch_capture_busy">Capture not possible right now</string>
