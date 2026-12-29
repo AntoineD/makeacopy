@@ -94,6 +94,7 @@ public final class BatchScanPipeline {
     private String ocrText;
     private List<RecognizedWord> words;
     private Bitmap warped;
+    private boolean ocrFailed;
 
     Page(
         CompletedScan persisted,
@@ -116,6 +117,11 @@ public final class BatchScanPipeline {
 
     public String scanId() {
       return persisted.id();
+    }
+
+    /** OCR was on but failed: the page is saved without text. Not known for a recovered page. */
+    public boolean ocrFailed() {
+      return ocrFailed;
     }
 
     /** Idempotent; executor thread only. */
@@ -361,6 +367,7 @@ public final class BatchScanPipeline {
 
       String ocrText = null;
       List<RecognizedWord> words = null;
+      boolean ocrFailed = false;
       if (tm.ocrOn) {
         t = SystemClock.elapsedRealtime();
         try {
@@ -386,6 +393,9 @@ public final class BatchScanPipeline {
           }
         } catch (Throwable e) {
           Log.w(TAG, "OCR failed, exporting without text layer", e);
+          ocrFailed = true;
+          ocrText = null; // a partial result is dropped
+          words = null;
         }
         tm.ocr = SystemClock.elapsedRealtime() - t;
       }
@@ -413,6 +423,7 @@ public final class BatchScanPipeline {
       tm.persist = SystemClock.elapsedRealtime() - t;
       Log.i(TAG, tm.format("page timings ms: total="));
       Page page = new Page(persisted, ocrText, words, warped);
+      page.ocrFailed = ocrFailed;
       warped = null; // ownership passes to the page
       return page;
     } catch (Throwable e) {

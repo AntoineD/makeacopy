@@ -1004,6 +1004,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                     c.pageNumber());
             msg = exported != null ? exported + "\n" + saved : saved;
             ok = out == null || out.allOk();
+            if (page.ocrFailed()) {
+              // The page is kept, but the user is not looking at the screen: the tone tells them
+              msg += "\n" + appCtx.getString(R.string.batch_page_without_text);
+              ok = false;
+            }
           } catch (BatchScanPipeline.PipelineException e) {
             docs.fail(kind);
             msg =
