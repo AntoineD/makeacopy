@@ -1584,7 +1584,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
         ContextCompat.getMainExecutor(requireContext()));
   }
 
-  private boolean isFocusMeteringCancellation(Throwable throwable) {
+  public static boolean isFocusMeteringCancellation(Throwable throwable) {
     Throwable current = throwable;
     while (current != null) {
       if (current instanceof androidx.camera.core.CameraControl.OperationCanceledException) {

@@ -66,7 +66,10 @@ public final class BatchDocumentStack<P, H> {
     UNDONE
   }
 
-  /** A document; created and owned by the stack, handed out to the caller for export. */
+  /**
+   * A document; created and owned by the stack, handed out to the caller for export. It is never
+   * empty: it is created with its first page, and dropped when undo removes its last one.
+   */
   public static final class Document<P, H> {
     private final List<P> pages = new ArrayList<>();
     private H handle;
@@ -74,10 +77,6 @@ public final class BatchDocumentStack<P, H> {
     /** A snapshot of the pages, in order. */
     public List<P> pages() {
       return Collections.unmodifiableList(new ArrayList<>(pages));
-    }
-
-    public int pageCount() {
-      return pages.size();
     }
 
     /** What the caller recorded with {@link #setHandle}; {@code null} if not exported. */
@@ -160,7 +159,6 @@ public final class BatchDocumentStack<P, H> {
   private Kind normalize(Kind wanted) {
     Document<P, H> open = openDocument();
     if (open == null) return Kind.NEW;
-    if (wanted == Kind.REPLACE && open.pages.isEmpty()) return Kind.NEW;
     return wanted;
   }
 
@@ -271,7 +269,7 @@ public final class BatchDocumentStack<P, H> {
   public List<Document<P, H>> unexportedDocuments() {
     List<Document<P, H>> list = new ArrayList<>();
     for (Document<P, H> d : documents) {
-      if (d.handle == null && !d.pages.isEmpty()) list.add(d);
+      if (d.handle == null) list.add(d);
     }
     return list;
   }
@@ -288,7 +286,7 @@ public final class BatchDocumentStack<P, H> {
   public P appendTargetLastPage() {
     if (plan(Request.SUITE) != Kind.APPEND) return null;
     List<P> pages = openDocument().pages;
-    return pages.isEmpty() ? null : pages.get(pages.size() - 1);
+    return pages.get(pages.size() - 1);
   }
 
   // ---- state for the UI ----

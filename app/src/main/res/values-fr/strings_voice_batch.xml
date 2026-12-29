@@ -25,7 +25,6 @@
     <string name="batch_memorize">Mémoriser le cadrage</string>
     <string name="batch_framing_saved">Cadrage mémorisé</string>
     <string name="batch_capture_busy">Capture impossible pour le moment</string>
-    <string name="batch_framing_failed">Aucun document détecté, cadrage non mémorisé</string>
     <string name="batch_format_pdf">PDF</string>
     <string name="batch_last_failed_kept">Échec (%1$s) — page précédente conservée</string>
     <string name="batch_model_missing">Modèle vocal absent de cette version</string>

@@ -18,6 +18,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.documentfile.provider.DocumentFile;
+import de.schliweb.makeacopy.utils.infra.FileUtils;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -225,7 +226,9 @@ public final class InboxExporter {
    * @param mimeType the MIME type of the file (e.g. {@code "application/pdf"})
    * @param baseName the desired base name without extension
    * @param extension the file extension including the dot (e.g. {@code ".pdf"})
-   * @return the URI of the newly created file, or {@code null} on failure
+   * @return the URI of the newly created file, or {@code null} on failure. Some providers strip the
+   *     extension on creation; it is restored by a rename, so the Uri may differ from the one the
+   *     file was created with
    */
   @Nullable
   public static Uri createFileInInbox(
@@ -247,7 +250,7 @@ public final class InboxExporter {
         return null;
       }
       Log.d(TAG, "Created inbox file: " + newFile.getUri());
-      return newFile.getUri();
+      return FileUtils.ensureExtension(context, newFile.getUri(), extension);
     } catch (Exception e) {
       Log.e(TAG, "Error creating file in inbox", e);
       return null;

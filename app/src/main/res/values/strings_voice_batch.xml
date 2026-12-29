@@ -25,7 +25,6 @@
     <string name="batch_memorize">Memorize framing</string>
     <string name="batch_framing_saved">Framing memorized</string>
     <string name="batch_capture_busy">Capture not possible right now</string>
-    <string name="batch_framing_failed">No document detected, framing not memorized</string>
     <string name="batch_format_pdf">PDF</string>
     <string name="batch_last_failed_kept">Failed (%1$s) — previous page kept</string>
     <string name="batch_model_missing">Voice model not included in this build</string>

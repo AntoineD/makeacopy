@@ -10,6 +10,7 @@
 package de.schliweb.makeacopy.batch;
 
 import androidx.annotation.NonNull;
+import java.io.File;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,6 +35,17 @@ public final class BatchSessionPages {
 
   public static synchronized void release(@NonNull Object owner) {
     OWNERS.remove(owner);
+  }
+
+  /**
+   * Every page automatic cleanup must keep for the batch mode: those of the documents not exported
+   * yet (the journal) and those of the running sessions.
+   */
+  @NonNull
+  public static Set<String> protectedIds(@NonNull File filesDir) {
+    Set<String> ids = BatchExportJournal.forFilesDir(filesDir).pageIds();
+    ids.addAll(all());
+    return ids;
   }
 
   /** The protected pages of all sessions (a copy). */

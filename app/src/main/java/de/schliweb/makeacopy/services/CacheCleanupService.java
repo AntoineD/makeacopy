@@ -19,7 +19,6 @@ import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
 import androidx.annotation.Nullable;
-import de.schliweb.makeacopy.batch.BatchExportJournal;
 import de.schliweb.makeacopy.batch.BatchSessionPages;
 import de.schliweb.makeacopy.data.CompletedScansRegistry;
 import de.schliweb.makeacopy.data.RegistryCleaner;
@@ -471,10 +470,8 @@ public class CacheCleanupService extends Service {
       // remove them. Load the reference set once per run.
       java.util.Set<String> referencedPageIds =
           de.schliweb.makeacopy.data.DocumentSessionRepository.get(this).getAllReferencedPageIds();
-      // The same for the documents of the voice batch mode that are open or not exported yet
-      referencedPageIds.addAll(BatchExportJournal.forFilesDir(getFilesDir()).pageIds());
-      // Also the exported ones of a running session: "annule" can still reopen their document
-      referencedPageIds.addAll(BatchSessionPages.all());
+      // The same for the pages of the voice batch mode: not exported yet, or of a running session
+      referencedPageIds.addAll(BatchSessionPages.protectedIds(getFilesDir()));
 
       if ("MAX_AGE".equals(policy) || "COMBINED".equals(policy)) {
         int maxAgeDays = preferences.getInt("completed_scans_max_age_days", 30);

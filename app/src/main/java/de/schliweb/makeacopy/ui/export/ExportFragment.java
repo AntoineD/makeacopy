@@ -1373,9 +1373,7 @@ public class ExportFragment extends Fragment {
     String extension = asZip ? ".zip" : exportAsJpeg ? ".jpg" : ".pdf";
     Uri fileUri = InboxExporter.createFileInInbox(ctx, inboxTreeUri, mimeType, baseName, extension);
     if (fileUri == null) return false;
-    // Restoring a stripped extension renames the file, which can change its Uri
-    Uri targetUri = FileUtils.ensureExtension(ctx, fileUri, extension);
-    lastExportedPdfName = selectExportTarget(targetUri);
+    lastExportedPdfName = selectExportTarget(FileUtils.ensureExtension(ctx, fileUri, extension));
     inboxExportInProgress = true;
     if (asZip) {
       performJpegZipExport();
@@ -1389,7 +1387,7 @@ public class ExportFragment extends Fragment {
       // of the next export to the inbox, and the empty target file would stay behind.
       inboxExportInProgress = false;
       try {
-        android.provider.DocumentsContract.deleteDocument(ctx.getContentResolver(), targetUri);
+        android.provider.DocumentsContract.deleteDocument(ctx.getContentResolver(), fileUri);
       } catch (Exception e) {
         Log.w(TAG, "startInboxExport: could not remove the unused target file", e);
       }

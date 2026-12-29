@@ -28,6 +28,7 @@ import de.schliweb.makeacopy.ml.corners.DetectionResult;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
 import de.schliweb.makeacopy.ui.camera.LiveFrameMapper;
+import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.image.ImageOps;
 import java.util.concurrent.ExecutorService;
@@ -46,15 +47,14 @@ import java.util.concurrent.Executors;
 final class LiveCornerAnalyzer {
   private static final String TAG = "LiveCornerAnalyzer";
 
-  /** What the main thread renders: the smoothed corners (or null) and the show/hide decision. */
+  /** What the main thread renders: the smoothed corners and the show/hide decision. */
   private static final class Snapshot {
-    final boolean valid;
-    @Nullable final PointF[] corners; // private copy, never touched again by the analyzer
+    // Null if this frame has no detection. A private copy, never touched again by the analyzer
+    @Nullable final PointF[] corners;
     final boolean showReady; // enough consecutive valid frames to appear
     final boolean hide; // enough consecutive invalid frames to disappear
 
-    Snapshot(boolean valid, @Nullable PointF[] corners, boolean showReady, boolean hide) {
-      this.valid = valid;
+    Snapshot(@Nullable PointF[] corners, boolean showReady, boolean hide) {
       this.corners = corners;
       this.showReady = showReady;
       this.hide = hide;
@@ -159,24 +159,21 @@ final class LiveCornerAnalyzer {
       final int bmpH = bmp.getHeight();
 
       Point[] pts = detectLiveCorners(bmp);
-      final boolean hasValid = pts != null;
       RectF crop =
           LiveFrameMapper.computeUprightCropRect(image, ImageOps.DETECTION_MAX_EDGE, bmpW, bmpH);
       PointF[] viewPts =
-          hasValid
+          pts != null
               ? LiveFrameMapper.mapToOverlayPoints(
                   pts, previewView.getWidth(), previewView.getHeight(), bmpW, bmpH, crop)
               : null;
       smoothOverlayCorners(viewPts);
       boolean hide = consecutiveInvalidFrames >= LiveFrameMapper.OVERLAY_HIDE_AFTER_INVALID;
-      PointF[] shown = lastFilteredCorners == null ? null : copy(lastFilteredCorners);
+      PointF[] shown =
+          viewPts == null || lastFilteredCorners == null ? null : copy(lastFilteredCorners);
       if (hide) lastFilteredCorners = null; // reset here, on the analyzer thread
       final Snapshot snapshot =
           new Snapshot(
-              hasValid && viewPts != null,
-              shown,
-              consecutiveValidFrames >= LiveFrameMapper.OVERLAY_SHOW_AFTER_VALID,
-              hide);
+              shown, consecutiveValidFrames >= LiveFrameMapper.OVERLAY_SHOW_AFTER_VALID, hide);
       main.post(() -> render(snapshot));
     } catch (Exception e) {
       Log.w(TAG, "analyzeFrame failed: " + e.getMessage(), e);
@@ -194,17 +191,8 @@ final class LiveCornerAnalyzer {
       liveDetector = detector;
     }
     DetectionResult r = detector.detect(bmp, appCtx);
-    if (r == null
-        || !r.success
-        || r.cornersOriginalTLTRBRBL == null
-        || r.cornersOriginalTLTRBRBL.length != 4) {
-      return null;
-    }
-    Point[] pts = new Point[4];
-    for (int i = 0; i < 4; i++) {
-      pts[i] = new Point(r.cornersOriginalTLTRBRBL[i][0], r.cornersOriginalTLTRBRBL[i][1]);
-    }
-    return pts;
+    if (r == null || !r.success) return null;
+    return TrapezoidSelectionView.pointsFromDetectionResult(r);
   }
 
   private static PointF[] copy(PointF[] src) {
@@ -238,7 +226,7 @@ final class LiveCornerAnalyzer {
   private void render(@NonNull Snapshot s) {
     if (paused || released) return;
     boolean shouldShow = s.showReady || overlay.getVisibility() == View.VISIBLE;
-    if (s.valid && s.corners != null && shouldShow) {
+    if (s.corners != null && shouldShow) {
       overlay.setCorners(s.corners);
     } else if (s.hide) {
       overlay.setCorners(null);

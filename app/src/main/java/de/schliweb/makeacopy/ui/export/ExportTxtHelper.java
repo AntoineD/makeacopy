@@ -32,7 +32,7 @@ import lombok.experimental.UtilityClass;
  * <p>This class cannot be instantiated.
  */
 @UtilityClass
-final class ExportTxtHelper {
+public final class ExportTxtHelper {
 
   private static final String TAG = "ExportTxtHelper";
 
@@ -127,7 +127,8 @@ final class ExportTxtHelper {
    * Reads the persisted OCR text of a page: the plain text file itself, or — for words_json — the
    * text.txt that is written next to it.
    */
-  static String readPersistedPageText(de.schliweb.makeacopy.ui.export.session.CompletedScan page) {
+  public static String readPersistedPageText(
+      de.schliweb.makeacopy.ui.export.session.CompletedScan page) {
     String path = (page != null) ? page.ocrTextPath() : null;
     if (path == null) return null;
     String fmt = page.ocrFormat();

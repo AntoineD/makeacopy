@@ -76,7 +76,7 @@ public final class BatchCornerDetector {
             Bitmap.createScaledBitmap(
                 bmp, Math.round(bmp.getWidth() * s), Math.round(bmp.getHeight() * s), true);
       }
-      return detect(bmp, work, s);
+      return detect(bmp, work, s, null);
     } catch (Throwable t) {
       Log.w(TAG, "detection failed", t);
       return null;
@@ -86,21 +86,15 @@ public final class BatchCornerDetector {
   }
 
   /**
-   * Like {@link #detect(Bitmap)} with a caller-provided downscaled copy; {@code prescaled} is not
-   * recycled.
+   * Like {@link #detect(Bitmap)} with a caller-provided downscaled copy, which is not recycled.
    *
    * @param full the full-resolution bitmap (corners are returned in its pixels; edge-snap
    *     refinement runs on it)
    * @param prescaled {@code full} scaled by {@code scale} (may be {@code full} itself when {@code
    *     scale} is 1)
    * @param scale {@code prescaled} size / {@code full} size, see {@link ImageOps#detectionScale}
+   * @param t receives the stage durations, if not {@code null}
    */
-  @Nullable
-  public Point[] detect(@NonNull Bitmap full, @NonNull Bitmap prescaled, float scale) {
-    return detect(full, prescaled, scale, null);
-  }
-
-  /** Like {@link #detect(Bitmap, Bitmap, float)}, recording stage durations in {@code t}. */
   @Nullable
   public Point[] detect(
       @NonNull Bitmap full, @NonNull Bitmap prescaled, float scale, @Nullable Timings t) {

@@ -90,18 +90,17 @@ public class BatchScanSettingsInstrumentedTest {
     settings.setFixedCornersFromPixels(quad(100, 200, 900, 220, 880, 1400, 120, 1380), 1000, 1600, 1f);
     assertQuad(
         quad(200, 100, 1800, 110, 1760, 700, 240, 690),
-        new BatchScanSettings(context).getFixedCornersPixels(2000, 800));
+        BatchScanSettings.denormalize(
+            new BatchScanSettings(context).getFixedCorners(), 2000, 800));
   }
 
   @Test
   public void unsetOrMalformedFixedCornersAreNull() {
     assertNull(settings.getFixedCorners());
-    assertNull(settings.getFixedCornersPixels(100, 100));
     for (String bad :
         new String[] {"", "0,0,1,0,1,1,0", "0,0,1,0,1,1,0,1,0", "0,0,1,0,1,x,0,1"}) {
       store("fixed_corners", bad);
       assertNull(bad, settings.getFixedCorners());
-      assertNull(bad, settings.getFixedCornersPixels(100, 100));
     }
   }
 

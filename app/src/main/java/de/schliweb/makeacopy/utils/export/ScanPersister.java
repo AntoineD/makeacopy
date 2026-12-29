@@ -61,6 +61,22 @@ public final class ScanPersister {
   public static CompletedScan persist(
       Context appContext, CompletedScan inMemory, String ocrText, List<RecognizedWord> ocrWords)
       throws Exception {
+    return persist(appContext, inMemory, ocrText, ocrWords, true);
+  }
+
+  /**
+   * As {@link #persist(Context, CompletedScan, String, List)}.
+   *
+   * @param prepareCleanedPreview whether to render the cleaned preview of the export screen ahead
+   *     of time; without it that screen makes it when it is first needed
+   */
+  public static CompletedScan persist(
+      Context appContext,
+      CompletedScan inMemory,
+      String ocrText,
+      List<RecognizedWord> ocrWords,
+      boolean prepareCleanedPreview)
+      throws Exception {
     if (appContext == null
         || inMemory == null
         || inMemory.id() == null
@@ -187,7 +203,7 @@ public final class ScanPersister {
     } catch (Exception e) {
       Log.w(TAG, "Registry insert failed", e);
     }
-    CleanedPreviewCache.prepareAsync(appContext, persisted);
+    if (prepareCleanedPreview) CleanedPreviewCache.prepareAsync(appContext, persisted);
     return persisted;
   }
 

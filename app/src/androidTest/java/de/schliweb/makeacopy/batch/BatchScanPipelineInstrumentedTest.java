@@ -152,7 +152,7 @@ public class BatchScanPipelineInstrumentedTest {
   @Test
   public void processPageSavesThePageWithoutExporting() throws Exception {
     File capture = capture(RED, false);
-    BatchScanPipeline.Page page = pipeline.processPage(capture);
+    BatchScanPipeline.Page page = process(capture);
 
     assertFalse("capture deleted", capture.exists());
     CompletedScan scan = registry.findById(page.scanId());
@@ -491,7 +491,7 @@ public class BatchScanPipelineInstrumentedTest {
       canvas.drawText(lines[i], PAGE[0][0] + 80, PAGE[0][1] + 180 + i * 140, paint);
     }
 
-    BatchScanPipeline.Page page = pipeline.processPage(save(bmp));
+    BatchScanPipeline.Page page = process(save(bmp));
 
     String text = page.ocrText();
     assertNotNull("recognized text", text);
@@ -589,7 +589,7 @@ public class BatchScanPipelineInstrumentedTest {
   public void autoModeDetectsAPlainPage() throws Exception {
     Detections detections = useAutoPipeline(realRunner());
 
-    pipeline.processPage(capture(Color.rgb(245, 245, 240), true));
+    process(capture(Color.rgb(245, 245, 240), true));
 
     assertEquals(List.of(BatchScanPipeline.CornersSource.DETECTED), detections.sources);
     float scale = detections.scale;
@@ -613,11 +613,11 @@ public class BatchScanPipelineInstrumentedTest {
   @Test
   public void autoModeReusesThePreviousCorners() throws Exception {
     Detections detections = useAutoPipeline(realRunner());
-    pipeline.processPage(capture(Color.rgb(245, 245, 240), true));
+    process(capture(Color.rgb(245, 245, 240), true));
 
     BatchScanPipeline.Page blank;
     try {
-      blank = pipeline.processPage(uniformCapture());
+      blank = process(uniformCapture());
     } catch (BatchScanPipeline.PipelineException e) {
       throw new AssertionError(
           "uniform capture failed with " + e.reason + " after " + detections, e);
@@ -644,7 +644,7 @@ public class BatchScanPipelineInstrumentedTest {
     File capture = uniformCapture();
 
     try {
-      pipeline.processPage(capture);
+      process(capture);
       throw new AssertionError("a document was found on a uniform image: " + detections);
     } catch (BatchScanPipeline.PipelineException e) {
       assertEquals(detections.toString(), BatchScanPipeline.Reason.NO_DOCUMENT, e.reason);
@@ -703,8 +703,13 @@ public class BatchScanPipelineInstrumentedTest {
     return f;
   }
 
+  /** Processes a capture with the crop settings in force now. */
+  private BatchScanPipeline.Page process(File capture) throws BatchScanPipeline.PipelineException {
+    return pipeline.processPage(capture, settings.currentCropSpec());
+  }
+
   private BatchScanPipeline.Page page(int color) throws Exception {
-    return pipeline.processPage(capture(color, false));
+    return process(capture(color, false));
   }
 
   /** A page with the given OCR text, without running a model. */
@@ -832,7 +837,7 @@ public class BatchScanPipelineInstrumentedTest {
   private void assertProcessingFails(File capture, BatchScanPipeline.Reason reason) {
     BatchScanPipeline.PipelineException e =
         assertThrows(
-            BatchScanPipeline.PipelineException.class, () -> pipeline.processPage(capture));
+            BatchScanPipeline.PipelineException.class, () -> process(capture));
     assertEquals(reason, e.reason);
     assertFalse("capture deleted", capture.exists());
     assertEquals("registry unchanged", formerScanIds, scanIds());

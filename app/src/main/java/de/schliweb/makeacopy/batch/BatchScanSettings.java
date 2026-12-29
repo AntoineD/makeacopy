@@ -115,7 +115,7 @@ public final class BatchScanSettings {
     return Math.abs(a - b) < ZOOM_TOLERANCE;
   }
 
-  public void setFixedCorners(double[][] normalized, float zoom) {
+  private void setFixedCorners(double[][] normalized, float zoom) {
     StringBuilder sb = new StringBuilder();
     for (int i = 0; i < 4; i++) {
       for (int j = 0; j < 2; j++) {
@@ -129,13 +129,6 @@ public final class BatchScanSettings {
   /** Stores corners given in pixels of a {@code w}x{@code h} image, normalized and clamped. */
   public void setFixedCornersFromPixels(@NonNull Point[] corners, int w, int h, float zoom) {
     setFixedCorners(normalize(corners, w, h), zoom);
-  }
-
-  /** The fixed corners in pixels of a {@code w}x{@code h} image, or {@code null} if not set. */
-  @Nullable
-  public Point[] getFixedCornersPixels(int w, int h) {
-    double[][] norm = getFixedCorners();
-    return norm != null ? denormalize(norm, w, h) : null;
   }
 
   /** Pixels of a {@code w}x{@code h} image to normalized (0..1, clamped) {@code [4][2]}. */
