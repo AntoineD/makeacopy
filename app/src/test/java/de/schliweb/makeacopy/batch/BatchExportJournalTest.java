@@ -11,6 +11,7 @@ package de.schliweb.makeacopy.batch;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeFalse;
 
@@ -235,5 +236,30 @@ public class BatchExportJournalTest {
     assertEquals(0, r.recovered());
     assertEquals(1, r.failed());
     assertEquals(List.of(List.of("a")), r.remaining());
+  }
+
+  @Test
+  public void openPageRoundTripAndNullRemovesIt() {
+    File f = new File(tmp.getRoot(), "sub/pending.json");
+    BatchExportJournal j = new BatchExportJournal(f);
+    assertNull(j.loadOpenPage());
+    j.saveOpenPage("abc");
+    assertEquals("abc", new BatchExportJournal(f).loadOpenPage());
+    assertTrue(new File(f.getParentFile(), "open_page.txt").isFile());
+    j.saveOpenPage(null);
+    assertNull(j.loadOpenPage());
+    assertFalse(new File(f.getParentFile(), "open_page.txt").exists());
+  }
+
+  @Test
+  public void recoverCountsMissingPagesAlsoOfDroppedDocuments() {
+    BatchExportJournal.Recovery r =
+        BatchExportJournal.<String>recover(
+            List.of(List.of("a", "gone1"), List.of("gone2", "gone3")),
+            id -> id.startsWith("gone") ? null : id,
+            pages -> true,
+            pending -> {});
+    assertEquals(1, r.recovered());
+    assertEquals(3, r.missing());
   }
 }

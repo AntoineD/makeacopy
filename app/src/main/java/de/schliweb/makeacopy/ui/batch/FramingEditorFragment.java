@@ -20,6 +20,7 @@ import android.widget.ImageView;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.view.ViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.navigation.fragment.NavHostFragment;
 import dagger.hilt.android.AndroidEntryPoint;
@@ -82,6 +83,9 @@ public class FramingEditorFragment extends Fragment {
   @Override
   public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
     super.onViewCreated(view, savedInstanceState);
+    BatchScanFragment.applyTopInsets(view.findViewById(R.id.framing_hint));
+    BatchScanFragment.applyBottomInsets(view.findViewById(R.id.framing_buttons));
+    ViewCompat.requestApplyInsets(view);
     imageView = view.findViewById(R.id.framing_image);
     selectionView = view.findViewById(R.id.framing_selection);
     validateButton = view.findViewById(R.id.framing_validate);

@@ -147,6 +147,11 @@ public final class BatchDocumentStack<P, H> {
             return normalize(Kind.APPEND);
         }
       default: // SUITE
+        // A failed "scan" already ended the previous document for the user: the next page must not
+        // land in it
+        if ((lastEvent == Event.FAILED || lastEvent == Event.ARMED) && lastFailedKind == Kind.NEW) {
+          return Kind.NEW;
+        }
         return normalize(Kind.APPEND);
     }
   }
@@ -269,6 +274,21 @@ public final class BatchDocumentStack<P, H> {
       if (d.handle == null && !d.pages.isEmpty()) list.add(d);
     }
     return list;
+  }
+
+  /** A snapshot of all documents of this session, exported or not, oldest first. */
+  public List<Document<P, H>> documents() {
+    return Collections.unmodifiableList(new ArrayList<>(documents));
+  }
+
+  /**
+   * The last page of the document "suite" would append to, or {@code null} if it would start a new
+   * one. What the recovery needs to know whether that document can still grow.
+   */
+  public P appendTargetLastPage() {
+    if (plan(Request.SUITE) != Kind.APPEND) return null;
+    List<P> pages = openDocument().pages;
+    return pages.isEmpty() ? null : pages.get(pages.size() - 1);
   }
 
   // ---- state for the UI ----

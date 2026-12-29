@@ -30,6 +30,7 @@ public class BackupRulesTest {
           "file:scans_covers",
           "file:documents",
           "file:registry",
+          "file:batch",
           "file:Pictures",
           "database:.",
           "external:.",

@@ -6,6 +6,7 @@
     <exclude domain="file" path="scans_covers"/>
     <exclude domain="file" path="documents"/>
     <exclude domain="file" path="registry"/>
+    <exclude domain="file" path="batch"/>
     <exclude domain="file" path="Pictures"/>
     <exclude domain="database" path="."/>
     <exclude domain="external" path="."/>

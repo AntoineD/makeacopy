@@ -32,6 +32,14 @@ public final class BatchScanSettings {
     ZIP
   }
 
+  /**
+   * The crop settings of one page, as they were when it was captured.
+   *
+   * @param fixedCorners normalized corners for {@link CropMode#FIXED}, {@code null} if none were
+   *     memorized (or in AUTO mode)
+   */
+  public record CropSpec(CropMode mode, @Nullable double[][] fixedCorners) {}
+
   private static final String PREFS = SettingsCatalog.PREFS_VOICE_BATCH;
   private static final String KEY_CROP_MODE = "crop_mode";
   private static final String KEY_FIXED_CORNERS = "fixed_corners";
@@ -57,6 +65,13 @@ public final class BatchScanSettings {
 
   public void setCropMode(CropMode mode) {
     prefs.edit().putString(KEY_CROP_MODE, mode.name()).apply();
+  }
+
+  /** The crop settings in force now. */
+  @NonNull
+  public CropSpec currentCropSpec() {
+    CropMode mode = getCropMode();
+    return new CropSpec(mode, mode == CropMode.FIXED ? getFixedCorners() : null);
   }
 
   public JpegMultiPage getJpegMultiPage() {

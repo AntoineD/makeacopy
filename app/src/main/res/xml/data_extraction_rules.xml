@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12 and later. Scans never leave the device through a backup or a device transfer:
-     page images, originals, OCR text, covers, the library database and the pointer to the
-     current scan are excluded; the settings are kept. Android 11 and older read backup_rules.xml,
+     page images, originals, OCR text, covers, photos waiting in the voice batch mode, the
+     library database and the pointer to the current scan are excluded; the settings are kept. Android 11 and older read backup_rules.xml,
      which lists the same paths (guarded by BackupRulesTest). -->
 <data-extraction-rules>
     <cloud-backup>
@@ -9,6 +9,7 @@
         <exclude domain="file" path="scans_covers"/>
         <exclude domain="file" path="documents"/>
         <exclude domain="file" path="registry"/>
+        <exclude domain="file" path="batch"/>
         <exclude domain="file" path="Pictures"/>
         <exclude domain="database" path="."/>
         <exclude domain="external" path="."/>
@@ -20,6 +21,7 @@
         <exclude domain="file" path="scans_covers"/>
         <exclude domain="file" path="documents"/>
         <exclude domain="file" path="registry"/>
+        <exclude domain="file" path="batch"/>
         <exclude domain="file" path="Pictures"/>
         <exclude domain="database" path="."/>
         <exclude domain="external" path="."/>

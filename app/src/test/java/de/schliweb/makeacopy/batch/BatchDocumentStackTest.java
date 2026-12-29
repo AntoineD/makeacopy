@@ -91,11 +91,54 @@ public class BatchDocumentStackTest {
   public void documentClosesOnlyWhenNextDocumentFirstPageIsSaved() {
     save(Request.SCAN, "a");
     save(Request.SUITE, "b");
-    failAttempt(Request.SCAN); // failed scan: previous document stays open
-    assertEquals(Kind.APPEND, stack.plan(Request.SUITE));
-    Commit<String, String> c = save(Request.SUITE, "c");
-    assertNull(c.closed());
-    assertEquals(List.of("a", "b", "c"), c.current().pages());
+    failAttempt(Request.SCAN); // failed scan: previous document stays open until a page is saved
+    assertEquals(List.of(), stack.pendingExports());
+    assertEquals(2, stack.currentPageCount());
+  }
+
+  @Test
+  public void suiteAfterFailedScanStartsANewDocument() {
+    save(Request.SCAN, "a");
+    failAttempt(Request.SCAN);
+    assertNull(stack.appendTargetLastPage());
+    assertEquals(Kind.NEW, stack.plan(Request.SUITE));
+    Commit<String, String> c = save(Request.SUITE, "b");
+    assertEquals(List.of("a"), c.closed().pages());
+    assertEquals(List.of("b"), c.current().pages());
+    assertEquals("b", stack.appendTargetLastPage());
+  }
+
+  @Test
+  public void suiteAfterArmedUndoOfFailedScanStartsANewDocument() {
+    save(Request.SCAN, "a");
+    failAttempt(Request.SCAN);
+    stack.undo();
+    assertEquals(Kind.NEW, stack.plan(Request.SUITE));
+  }
+
+  @Test
+  public void suiteAfterFailedAppendStillAppends() {
+    save(Request.SCAN, "a");
+    failAttempt(Request.SUITE);
+    assertEquals("a", stack.appendTargetLastPage());
+    assertEquals(List.of("a", "b"), save(Request.SUITE, "b").current().pages());
+  }
+
+  @Test
+  public void twoFailuresInARowKeepTheNewDocument() {
+    save(Request.SCAN, "a");
+    failAttempt(Request.SCAN);
+    failAttempt(Request.SUITE);
+    assertEquals(Kind.NEW, stack.plan(Request.SUITE));
+    assertEquals(List.of("b"), save(Request.SUITE, "b").current().pages());
+  }
+
+  @Test
+  public void suiteAfterFailedScanWithoutDocumentIsNew() {
+    failAttempt(Request.SCAN);
+    assertNull(stack.appendTargetLastPage());
+    assertNull(save(Request.SUITE, "a").closed());
+    assertEquals(1, stack.documents().size());
   }
 
   @Test

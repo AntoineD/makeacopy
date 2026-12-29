@@ -45,12 +45,15 @@ public final class BatchExportJournal {
   private static final TypeToken<List<List<String>>> TYPE = new TypeToken<>() {};
 
   private final File file;
+  // Id of the last page of the document that can still grow, next to the journal
+  private final File openPageFile;
 
   /**
    * @param file the journal file; its directory is created on demand
    */
   public BatchExportJournal(@NonNull File file) {
     this.file = file;
+    this.openPageFile = new File(file.getParentFile(), "open_page.txt");
   }
 
   /** The journal of the app, {@code <filesDir>/batch/pending_documents.json}. */
@@ -88,16 +91,46 @@ public final class BatchExportJournal {
     try {
       List<List<String>> clean = sanitize(documents);
       if (clean.isEmpty()) {
-        if (file.exists() && !file.delete()) writeAtomically("[]");
+        if (file.exists() && !file.delete()) writeAtomically(file, "[]");
         return;
       }
-      writeAtomically(serialize(clean));
+      writeAtomically(file, serialize(clean));
     } catch (Throwable t) {
       Log.w(TAG, "cannot write journal", t);
     }
   }
 
-  private void writeAtomically(String json) throws IOException {
+  /**
+   * The id of the last page of the document that was still open at the last save, or {@code null}.
+   * The last document of the journal is the open one only if it contains this id.
+   */
+  @Nullable
+  public String loadOpenPage() {
+    if (!openPageFile.isFile()) return null;
+    try {
+      String id =
+          new String(Files.readAllBytes(openPageFile.toPath()), StandardCharsets.UTF_8).trim();
+      return id.isEmpty() ? null : id;
+    } catch (IOException e) {
+      Log.w(TAG, "cannot read open page", e);
+      return null;
+    }
+  }
+
+  /** Records (atomically) or, with {@code null}, forgets the open page. Never throws. */
+  public void saveOpenPage(@Nullable String id) {
+    try {
+      if (id == null) {
+        if (openPageFile.exists() && !openPageFile.delete()) writeAtomically(openPageFile, "");
+        return;
+      }
+      writeAtomically(openPageFile, id);
+    } catch (Throwable t) {
+      Log.w(TAG, "cannot write open page", t);
+    }
+  }
+
+  private static void writeAtomically(File file, String content) throws IOException {
     File dir = file.getParentFile();
     if (dir != null && !dir.exists()) {
       //noinspection ResultOfMethodCallIgnored
@@ -105,7 +138,7 @@ public final class BatchExportJournal {
     }
     File tmp = new File(dir, file.getName() + ".tmp");
     try (FileOutputStream fos = new FileOutputStream(tmp)) {
-      fos.write(json.getBytes(StandardCharsets.UTF_8));
+      fos.write(content.getBytes(StandardCharsets.UTF_8));
       fos.flush();
       try {
         fos.getFD().sync();
@@ -195,8 +228,9 @@ public final class BatchExportJournal {
    * @param recovered documents exported
    * @param failed documents whose export failed
    * @param remaining the journal to keep: the failed documents, reduced to the pages still known
+   * @param missing pages of the journal that are gone, also those of dropped documents
    */
-  public record Recovery(int recovered, int failed, List<List<String>> remaining) {}
+  public record Recovery(int recovered, int failed, List<List<String>> remaining, int missing) {}
 
   /**
    * Exports the documents of a journal. Pages are looked up with {@code resolve} ({@code null}:
@@ -211,6 +245,7 @@ public final class BatchExportJournal {
       @NonNull Consumer<List<List<String>>> onProgress) {
     int recovered = 0;
     int failed = 0;
+    int missing = 0;
     List<List<String>> remaining = new ArrayList<>();
     List<List<String>> todo = sanitize(documents);
     for (int i = 0; i < todo.size(); i++) {
@@ -222,6 +257,8 @@ public final class BatchExportJournal {
         if (page != null) {
           pages.add(page);
           known.add(id);
+        } else {
+          missing++;
         }
       }
       if (pages.isEmpty()) {
@@ -243,6 +280,6 @@ public final class BatchExportJournal {
       }
       onProgress.accept(stillPending(remaining, todo, i + 1));
     }
-    return new Recovery(recovered, failed, remaining);
+    return new Recovery(recovered, failed, remaining, missing);
   }
 }

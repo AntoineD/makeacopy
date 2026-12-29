@@ -18,6 +18,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.documentfile.provider.DocumentFile;
+import de.schliweb.makeacopy.data.CompletedScansRegistry;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.jobs.OcrBackgroundJobs;
@@ -317,6 +318,16 @@ public final class BatchScanPipeline {
    */
   @NonNull
   public Page processPage(@NonNull File captureFile) throws PipelineException {
+    return processPage(captureFile, settings.currentCropSpec());
+  }
+
+  /**
+   * As {@link #processPage(File)}, with the crop settings of the time of the capture: the page may
+   * have waited in the queue while they were changed.
+   */
+  @NonNull
+  public Page processPage(@NonNull File captureFile, @NonNull BatchScanSettings.CropSpec crop)
+      throws PipelineException {
     Bitmap source = null;
     Bitmap warped = null;
     Bitmap prescaled = null;
@@ -336,9 +347,10 @@ public final class BatchScanPipeline {
       tm.ocrOn = !ExportPrefsHelper.isSkipOcr(app);
       tm.jpeg = ExportPrefsHelper.isExportAsJpeg(app);
       float scale = ImageOps.detectionScale(w, h);
-      // Read once: a settings change mid-page must not mix the two modes.
-      final boolean fixedMode = settings.getCropMode() == BatchScanSettings.CropMode.FIXED;
-      final Point[] fixedCorners = fixedMode ? settings.getFixedCornersPixels(w, h) : null;
+      final boolean fixedMode = crop.mode() == BatchScanSettings.CropMode.FIXED;
+      final double[][] normalized = crop.fixedCorners();
+      final Point[] fixedCorners =
+          fixedMode && normalized != null ? BatchScanSettings.denormalize(normalized, w, h) : null;
       tm.mode = fixedMode ? "FIXED" : "AUTO";
       boolean needDetection = !fixedMode;
       // One downscaled copy per page, shared by detection and preview.
@@ -421,6 +433,10 @@ public final class BatchScanPipeline {
       t = SystemClock.elapsedRealtime();
       CompletedScan persisted = ScanPersister.persist(app, inMemory, ocrText, words);
       tm.persist = SystemClock.elapsedRealtime() - t;
+      // persist() only logs a failed registry insert; an unlisted page could not be recovered
+      if (CompletedScansRegistry.get(app).findById(scanId) == null) {
+        throw new PipelineException("page could not be saved", Reason.OTHER);
+      }
       Log.i(TAG, tm.format("page timings ms: total="));
       Page page = new Page(persisted, ocrText, words, warped);
       page.ocrFailed = ocrFailed;
