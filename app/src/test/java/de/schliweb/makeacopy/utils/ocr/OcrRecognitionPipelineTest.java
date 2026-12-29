@@ -9,7 +9,9 @@
  */
 package de.schliweb.makeacopy.utils.ocr;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.RectF;
@@ -67,6 +69,28 @@ public class OcrRecognitionPipelineTest {
     assertTrue(OcrRecognitionPipeline.hasContent(result("abc", 0, 0)));
     assertFalse(OcrRecognitionPipeline.hasContent(result(" \n", 90, 0)));
     assertFalse(OcrRecognitionPipeline.hasContent(null, null));
+  }
+
+  // ==================== recognizeBestRotation ====================
+
+  @Test
+  public void recognizeBestRotation_reportsAFailureWhenNoOrientationGaveContent() {
+    int[] runs = {0};
+    OCRHelper failing =
+        new OCRHelper(null) {
+          @Override
+          public OcrResultWords runOcrWithWords(android.graphics.Bitmap bitmap) {
+            runs[0]++;
+            throw new OcrFailedException("run " + runs[0], null);
+          }
+        };
+    OCRHelper.OcrFailedException e =
+        assertThrows(
+            OCRHelper.OcrFailedException.class,
+            () ->
+                OcrRecognitionPipeline.recognizeBestRotation(
+                    failing, null, new OcrRecognitionPipeline.Options(true), () -> false));
+    assertEquals("run 1", e.getMessage());
   }
 
 }

@@ -121,30 +121,37 @@ public final class InboxExporter {
     return baseName + "_" + System.currentTimeMillis() + extension;
   }
 
-  /** The display names of the directory's children, in one query. */
+  /**
+   * The display names of the directory's children, in one query. Empty when the folder cannot be
+   * listed: that alone must not fail an export, the provider resolves name clashes itself.
+   */
   @NonNull
   private static Set<String> existingNames(
       @NonNull Context context, @NonNull DocumentFile directory) {
     Set<String> names = new HashSet<>();
-    Uri dirUri = directory.getUri();
-    Uri children =
-        DocumentsContract.buildChildDocumentsUriUsingTree(
-            dirUri, DocumentsContract.getDocumentId(dirUri));
-    try (Cursor c =
-        context
-            .getContentResolver()
-            .query(
-                children,
-                new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                null,
-                null,
-                null)) {
-      if (c != null) {
-        while (c.moveToNext()) {
-          String name = c.getString(0);
-          if (name != null) names.add(name);
+    try {
+      Uri dirUri = directory.getUri();
+      Uri children =
+          DocumentsContract.buildChildDocumentsUriUsingTree(
+              dirUri, DocumentsContract.getDocumentId(dirUri));
+      try (Cursor c =
+          context
+              .getContentResolver()
+              .query(
+                  children,
+                  new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                  null,
+                  null,
+                  null)) {
+        if (c != null) {
+          while (c.moveToNext()) {
+            String name = c.getString(0);
+            if (name != null) names.add(name);
+          }
         }
       }
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Cannot list inbox directory", e);
     }
     return names;
   }

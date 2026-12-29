@@ -69,12 +69,15 @@ public final class OcrRecognitionPipeline {
    *
    * @param cancelled checked before and after every OCR run
    * @throws CancelledException if {@code cancelled} reports {@code true}
+   * @throws OCRHelper.OcrFailedException if a run failed and no orientation gave content; a failed
+   *     run of one orientation does not discard the result of another
    */
   public static Outcome recognizeBestRotation(
       OCRHelper helper, Bitmap src, Options options, BooleanSupplier cancelled) {
     int[] extraRots = options.autoRotate() ? new int[] {0, 90, 180, 270} : new int[] {0};
     Attempt best = null;
     Attempt zero = null;
+    OCRHelper.OcrFailedException failure = null;
 
     for (int extra : extraRots) {
       throwIfCancelled(cancelled, "before OCR run (extraRot=" + extra + ")");
@@ -87,7 +90,13 @@ public final class OcrRecognitionPipeline {
         continue;
       }
       Bitmap inputForOcr = rotated;
-      OCRHelper.OcrResultWords r = helper.runOcrWithWords(inputForOcr);
+      OCRHelper.OcrResultWords r = null;
+      try {
+        r = helper.runOcrWithWords(inputForOcr);
+      } catch (OCRHelper.OcrFailedException e) {
+        Log.w(TAG, "OCR run failed (extraRot=" + extra + "), skipping attempt", e);
+        if (failure == null) failure = e;
+      }
 
       throwIfCancelled(cancelled, "after OCR run (extraRot=" + extra + ")");
       if (r == null) continue;
@@ -111,6 +120,8 @@ public final class OcrRecognitionPipeline {
         best = attempt;
       }
     }
+    // Without content a failed run is a failure, not "no text on this page"
+    if (failure != null && (best == null || !hasContent(best.result()))) throw failure;
     return new Outcome(best, zero);
   }
 

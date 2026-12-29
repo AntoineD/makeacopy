@@ -13,6 +13,8 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Matrix;
 import android.net.Uri;
 import android.os.Handler;
@@ -79,7 +81,7 @@ public final class ImageLoader {
           BitmapFactory.decodeFile(path, opts);
           opts.inJustDecodeBounds = false;
           opts.inSampleSize = calcInSampleSize(opts, MAX_EDGE, MAX_EDGE);
-          Bitmap bmp = capToMaxEdge(BitmapFactory.decodeFile(path, opts));
+          Bitmap bmp = flattenOntoWhite(capToMaxEdge(BitmapFactory.decodeFile(path, opts)));
           if (bmp != null) {
             where = "path";
             // Apply EXIF rotation for file source
@@ -120,7 +122,7 @@ public final class ImageLoader {
         Bitmap bmp;
         try (InputStream is3 = ctx.getContentResolver().openInputStream(uri)) {
           if (is3 == null) return null;
-          bmp = capToMaxEdge(BitmapFactory.decodeStream(is3, null, opts2));
+          bmp = flattenOntoWhite(capToMaxEdge(BitmapFactory.decodeStream(is3, null, opts2)));
         }
         if (bmp != null) {
           where = "uri";
@@ -202,6 +204,22 @@ public final class ImageLoader {
     Bitmap scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
     if (scaled != bmp) bmp.recycle();
     return scaled;
+  }
+
+  /**
+   * {@code bmp} on a white background if it has an alpha channel (an imported PNG or WebP). Pages
+   * are stored and exported as JPEG, which has no alpha: transparent areas would turn black there.
+   */
+  @Nullable
+  private static Bitmap flattenOntoWhite(@Nullable Bitmap bmp) {
+    if (bmp == null || !bmp.hasAlpha()) return bmp;
+    Bitmap opaque =
+        Bitmap.createBitmap(bmp.getWidth(), bmp.getHeight(), Bitmap.Config.ARGB_8888, false);
+    Canvas canvas = new Canvas(opaque);
+    canvas.drawColor(Color.WHITE);
+    canvas.drawBitmap(bmp, 0f, 0f, null);
+    bmp.recycle();
+    return opaque;
   }
 
   /**
