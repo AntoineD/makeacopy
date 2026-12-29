@@ -1442,7 +1442,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                   R.string.batch_document_page, counts.documentNumber(), counts.currentPageCount());
     }
     pagesView.setText(pages);
-    lastView.setText(lastMessage);
+    setLast(lastMessage);
     summaryView.setText(summary());
     boolean idle = sm.getState() == BatchScanStateMachine.State.IDLE;
     scanButton.setEnabled(idle);
