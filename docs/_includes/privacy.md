@@ -50,6 +50,9 @@ backup service.
 
 - **The camera image**, only while the camera screen is open. Nothing is
   recorded except the picture you take.
+- **The microphone**, only while the voice batch scan screen is open and
+  only if you allow it, to recognise the spoken commands. This happens on
+  your device; the sound is neither stored nor sent.
 - **Images and PDFs you choose**: through Load on the camera screen, the
   system's share dialog or "Open with". The app reads only the file you
   hand it.
@@ -71,12 +74,14 @@ whom to send it.
 
 - `CAMERA`: to photograph documents. Android asks for it when the camera
   screen opens for the first time.
+- `RECORD_AUDIO`: for the spoken commands of the voice batch scan. Android
+  asks for it when that screen opens; without it the buttons still work.
 - `VIBRATE`: for the short haptic tick when a picture is taken, a page
   is cropped, text recognition finishes or an export is done, and for
   the framing cues of Accessibility Mode. Android does not ask for this
   one.
 
-There is no Internet, location, contacts, microphone or phone permission,
+There is no Internet, location, contacts or phone permission,
 and no permission to read your photos or files in general: files reach
 the app only through the system dialogs described above.
 

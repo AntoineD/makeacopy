@@ -22,7 +22,9 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -68,6 +70,17 @@ public final class BatchExportJournal {
       Log.w(TAG, "cannot read journal", e);
       return new ArrayList<>();
     }
+  }
+
+  /**
+   * Ids of all pages in the file. Automatic cleanup must keep these pages: their documents are not
+   * exported yet. May be called from any thread, on an instance of its own.
+   */
+  @NonNull
+  public Set<String> pageIds() {
+    Set<String> ids = new HashSet<>();
+    for (List<String> doc : load()) ids.addAll(doc);
+    return ids;
   }
 
   /** Replaces the content (atomically); an empty list removes the file. Never throws. */

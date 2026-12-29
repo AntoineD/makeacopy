@@ -76,6 +76,14 @@ public class BatchExportJournalTest {
     assertTrue(j.load().isEmpty());
   }
 
+  @Test
+  public void pageIdsListsThePagesOfAllDocuments() {
+    BatchExportJournal j = new BatchExportJournal(new File(tmp.getRoot(), "pending.json"));
+    assertTrue(j.pageIds().isEmpty());
+    j.save(docs());
+    assertEquals(Set.of("a", "b", "c"), j.pageIds());
+  }
+
   /** Deleting first would lose the pending documents if the process died before the rename. */
   @Test
   public void replacingNeverDeletesTheOldJournal() {

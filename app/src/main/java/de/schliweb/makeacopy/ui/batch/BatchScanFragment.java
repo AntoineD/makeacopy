@@ -275,9 +275,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     setupBackHandling();
 
     requireActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-    if (hasCameraPermission()) {
-      bindCamera();
-    } else if (!permissionsRequested) {
+    if (hasCameraPermission()) bindCamera();
+    // The camera is usually granted already (camera screen): the microphone has to be asked for
+    // here in any case, nothing else in the app does
+    if (!permissionsRequested && !(hasCameraPermission() && hasMicPermission())) {
       permissionsRequested = true;
       permissionLauncher.launch(
           new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO});
