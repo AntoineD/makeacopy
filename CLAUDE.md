@@ -58,6 +58,7 @@ Single activity (`MainActivity`) + Navigation Component (`res/navigation/mobile_
 #### Known limitations (accepted, do not fix or re-report in reviews unless asked)
 
 - **Open document split when Android recreates the activity** (noted 2026-12-29). `BatchScanFragment#onDestroy` closes and exports the open document even on a configuration change not listed in `configChanges` (e.g. the automatic dark theme, `uiMode`); the new instance starts with an empty stack, so "suite" begins a new document with the success tone. No page is lost, but the document ends up in two files. Possible fix: keep the session (document stack, pipeline, state machine) in a ViewModel and close it in `onCleared`; needs testing on the phone.
+- **Incomplete file left in the inbox when the app is killed during an export** (noted 2026-12-29). The created files are only known to the in-memory `ExportBuilder` of `BatchScanPipeline`, so nothing removes a half-written file. The next start of the batch screen recovers the document from the journal and exports it in full under a `_2` name; no page is lost. Not fixed on purpose: deleting by a saved Uri at the next start could remove a good file that has taken the same name since.
 
 ## Other material
 
