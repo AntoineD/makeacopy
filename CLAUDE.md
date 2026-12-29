@@ -49,7 +49,7 @@ Single activity (`MainActivity`) + Navigation Component (`res/navigation/mobile_
 
 ### Voice batch scan (fork)
 
-- `voice/VoiceCommandListener`: Vosk with a restricted French grammar (+`[unk]`); commands in `VoiceCommand` (scan, annule, refais, pause/reprends, terminé). Callbacks on main thread.
+- `voice/VoiceCommandListener`: Vosk with a restricted French grammar (+`[unk]`); commands in `VoiceCommand` (scan, annule, refais, pause/reprends, terminé), accepted only when said alone with confidence >= 0.90. Callbacks on main thread.
 - `batch/BatchScanStateMachine`: pure decision logic (main thread only); capture is exclusive, processing of earlier pages continues in background.
 - `batch/BatchScanPipeline`: blocking per-page pipeline run on a single-thread queue — decode → crop (AUTO detection, or FIXED memorized framing; AUTO reuses the last good corners when a page fails) → warp → optional OCR → registry → inbox export (one file per page, PDF or JPEG) → library index.
 - Recovery after a process death: `batch/BatchExportJournal` (documents not exported yet, open document) and `batch/BatchCaptureStore` (photos waiting in the queue, with their command and crop settings), both under `filesDir/batch` (excluded from backups) and replayed at the next start of the batch screen. A photo is deleted only once its page is in the journal or no document is found in it; after 5 failed starts it moves to `captures/set_aside` (not shown in the app).

@@ -9,13 +9,14 @@
  */
 package de.schliweb.makeacopy.voice;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /** French voice commands of the batch scan mode. */
@@ -45,7 +46,8 @@ public enum VoiceCommand {
     }
   }
 
-  private static final Pattern TEXT_FIELD = Pattern.compile("\"text\"\\s*:\\s*\"([^\"]*)\"");
+  // Measured on the phone: commands said alone scored 1.00, false ones mostly below 0.90
+  private static final double MIN_CONFIDENCE = 0.90;
 
   /** Every word that triggers the command (all are in the grammar). */
   private final String[] words;
@@ -55,22 +57,28 @@ public enum VoiceCommand {
   }
 
   /**
-   * Parses a Vosk final result such as {@code {"text" : "scan"}}.
+   * Parses a Vosk final result such as {@code {"text" : "scan"}}. A command counts only when said
+   * alone: the restricted grammar forces speech that is not meant for the app onto its words, so a
+   * command word among other words is likely a false one. So is a word with a low {@code conf} in
+   * the {@code result} array; a result without scores is not filtered.
    *
-   * @return the last known command contained in the text, or {@code null} if there is none
+   * @return the command if the text is exactly one command word with enough confidence, or {@code
+   *     null}
    */
   public static VoiceCommand parse(String voskResultJson) {
-    if (voskResultJson == null) return null;
-    Matcher m = TEXT_FIELD.matcher(voskResultJson);
-    if (!m.find()) return null;
-    String text = normalize(m.group(1));
-    if (text.isEmpty()) return null;
-    VoiceCommand found = null;
-    for (String token : text.split("\\s+")) {
-      VoiceCommand c = BY_WORD.get(token);
-      if (c != null) found = c;
+    try {
+      JsonObject root = JsonParser.parseString(voskResultJson).getAsJsonObject();
+      // No key is empty or has a space
+      VoiceCommand command = BY_WORD.get(normalize(root.get("text").getAsString()));
+      if (command == null || !root.has("result")) return command;
+      for (JsonElement word : root.getAsJsonArray("result")) {
+        JsonElement conf = word.getAsJsonObject().get("conf");
+        if (conf != null && conf.getAsDouble() < MIN_CONFIDENCE) return null;
+      }
+      return command;
+    } catch (RuntimeException e) { // null or malformed JSON
+      return null;
     }
-    return found;
   }
 
   private static String normalize(String s) {

@@ -18,7 +18,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -139,11 +143,15 @@ public final class VoiceCommandListener {
     final int gen = generation;
     try {
       recognizer = new Recognizer(model, SAMPLE_RATE, VoiceCommand.GRAMMAR_JSON);
+      recognizer.setWords(true); // per-word confidence, for the threshold and the log
       microphone =
           new Microphone(
               recognizer,
               hypothesis -> {
                 VoiceCommand c = VoiceCommand.parse(hypothesis);
+                // Only grammar words and [unk] can appear: no private speech is logged
+                String heard = describe(hypothesis, c);
+                if (heard != null) Log.i(TAG, heard);
                 if (c == null) return;
                 main.post(
                     () -> {
@@ -165,6 +173,36 @@ public final class VoiceCommandListener {
       Log.w(TAG, "Cannot start recognition", e);
       stop();
       callback.onError(String.valueOf(e.getMessage()));
+    }
+  }
+
+  /**
+   * One log line for a Vosk final result, e.g. {@code heard: scan(0.98) -> SCAN}.
+   *
+   * @return the line, or {@code null} if nothing was heard or the JSON cannot be read
+   */
+  static String describe(String voskResultJson, VoiceCommand command) {
+    try {
+      JsonObject root = JsonParser.parseString(voskResultJson).getAsJsonObject();
+      String text = root.get("text").getAsString().trim();
+      if (text.isEmpty()) return null;
+      StringBuilder line = new StringBuilder("heard:");
+      if (root.has("result")) {
+        for (JsonElement e : root.getAsJsonArray("result")) {
+          JsonObject word = e.getAsJsonObject();
+          line.append(
+              String.format(
+                  Locale.ROOT,
+                  " %s(%.2f)",
+                  word.get("word").getAsString(),
+                  word.get("conf").getAsDouble()));
+        }
+      } else {
+        line.append(' ').append(text);
+      }
+      return line.append(" -> ").append(command == null ? "ignored" : command.name()).toString();
+    } catch (RuntimeException e) { // also covers a null or incomplete result
+      return null;
     }
   }
 
