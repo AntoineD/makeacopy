@@ -22,6 +22,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -33,7 +34,8 @@ import java.util.function.Predicate;
  * Recovery journal of the voice batch scan mode: the documents (ordered lists of page scan ids)
  * whose pages are saved in the registry but which are not exported yet. It lets the next start
  * export what was lost when Android killed the process or an export failed. Persisted as one
- * atomically written JSON file; a missing or corrupted file reads as empty.
+ * atomically written JSON file. A file that cannot be read is moved aside ({@code .unreadable}), so
+ * that it is not overwritten, and read again at each load.
  *
  * <p>Not thread-safe: use from the single processing (executor) thread only. The (de)serialization
  * and {@link #recover} are pure Java.
@@ -43,10 +45,16 @@ public final class BatchExportJournal {
   private static final String TAG = "BatchExportJournal";
   private static final Gson GSON = new Gson();
   private static final TypeToken<List<List<String>>> TYPE = new TypeToken<>() {};
+  private static final String UNREADABLE = ".unreadable";
 
   private final File file;
   // Id of the last page of the document that can still grow, next to the journal
   private final File openPageFile;
+  // Set-aside files whose documents were loaded: deleted once a save has them
+  private final List<File> merged = new ArrayList<>();
+  private boolean unreadable;
+  // The unreadable journal could not be moved aside: it must not be overwritten
+  private boolean blocked;
 
   /**
    * @param file the journal file; its directory is created on demand
@@ -63,27 +71,107 @@ public final class BatchExportJournal {
 
   // ---- file ----
 
-  /** The documents in the file; empty if it is missing or unreadable. */
+  /**
+   * The documents in the file, with those of a set-aside file that can be read again. An unreadable
+   * file is moved aside and reported by {@link #takeUnreadable}.
+   */
   @NonNull
   public List<List<String>> load() {
-    if (!file.isFile()) return new ArrayList<>();
-    try {
-      return parse(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-    } catch (IOException e) {
-      Log.w(TAG, "cannot read journal", e);
-      return new ArrayList<>();
+    merged.clear();
+    blocked = false;
+    List<List<String>> documents = new ArrayList<>();
+    File movedTo = null;
+    if (file.isFile()) {
+      List<List<String>> read = read(file);
+      if (read != null) {
+        documents = read;
+      } else {
+        movedTo = freeAsideName();
+        if (!file.renameTo(movedTo)) {
+          Log.w(TAG, "cannot set aside the journal");
+          blocked = true;
+          unreadable = true;
+          movedTo = null;
+        }
+      }
     }
+    List<List<String>> older = new ArrayList<>();
+    Set<String> ids = new HashSet<>();
+    for (List<String> doc : documents) ids.addAll(doc);
+    for (File aside : asideFiles()) {
+      List<List<String>> read = read(aside);
+      if (read == null) {
+        if (aside.equals(movedTo)) unreadable = true;
+        continue;
+      }
+      merged.add(aside);
+      for (List<String> doc : read) {
+        doc.removeIf(id -> !ids.add(id));
+        if (!doc.isEmpty()) older.add(doc);
+      }
+    }
+    if (merged.isEmpty()) return documents;
+    older.addAll(documents); // the open document stays last
+    save(older);
+    return older;
+  }
+
+  /** True once after {@link #load} set an unreadable journal aside (or could not). */
+  public boolean takeUnreadable() {
+    boolean result = unreadable;
+    unreadable = false;
+    return result;
   }
 
   /**
-   * Ids of all pages in the file. Automatic cleanup must keep these pages: their documents are not
-   * exported yet. May be called from any thread, on an instance of its own.
+   * Ids of all pages in the files. Automatic cleanup must keep these pages: their documents are not
+   * exported yet. May be called from any thread, on an instance of its own; changes nothing.
    */
   @NonNull
   public Set<String> pageIds() {
     Set<String> ids = new HashSet<>();
-    for (List<String> doc : load()) ids.addAll(doc);
+    List<File> files = asideFiles();
+    files.add(file);
+    for (File f : files) {
+      List<List<String>> documents = f.isFile() ? read(f) : null;
+      if (documents != null) documents.forEach(ids::addAll);
+    }
     return ids;
+  }
+
+  /** True if a journal file cannot be read: {@link #pageIds} may then miss pages. */
+  public boolean hasUnreadable() {
+    List<File> files = asideFiles();
+    files.add(file);
+    return files.stream().anyMatch(f -> f.isFile() && read(f) == null);
+  }
+
+  private List<File> asideFiles() {
+    List<File> files = new ArrayList<>();
+    String prefix = file.getName() + UNREADABLE;
+    File[] all = file.getParentFile().listFiles((dir, name) -> name.startsWith(prefix));
+    if (all != null) {
+      Arrays.sort(all);
+      files.addAll(Arrays.asList(all));
+    }
+    return files;
+  }
+
+  private File freeAsideName() {
+    File aside = new File(file.getPath() + UNREADABLE);
+    for (int i = 2; aside.exists(); i++) aside = new File(file.getPath() + UNREADABLE + i);
+    return aside;
+  }
+
+  /** The documents of a file, or {@code null} if it cannot be read or is damaged. */
+  @Nullable
+  private static List<List<String>> read(File file) {
+    try {
+      return parseOrNull(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+    } catch (IOException e) {
+      Log.w(TAG, "cannot read journal", e);
+      return null;
+    }
   }
 
   /**
@@ -92,13 +180,16 @@ public final class BatchExportJournal {
    * @return true if the content is on disk
    */
   public boolean save(@NonNull List<List<String>> documents) {
+    if (blocked) return false;
     try {
       List<List<String>> clean = sanitize(documents);
       if (clean.isEmpty()) {
         if (file.exists() && !file.delete()) writeAtomically(file, "[]");
-        return true;
+      } else {
+        writeAtomically(file, serialize(clean));
       }
-      writeAtomically(file, serialize(clean));
+      merged.forEach(File::delete);
+      merged.clear();
       return true;
     } catch (Throwable t) {
       Log.w(TAG, "cannot write journal", t);
@@ -180,13 +271,20 @@ public final class BatchExportJournal {
   /** The documents of a JSON text; empty for {@code null}, blank or corrupted text. */
   @NonNull
   static List<List<String>> parse(@Nullable String json) {
-    if (json == null || json.isBlank()) return new ArrayList<>();
+    List<List<String>> parsed = parseOrNull(json);
+    return parsed == null ? new ArrayList<>() : parsed;
+  }
+
+  /** As {@link #parse}, but {@code null} when the text is not a journal. */
+  @Nullable
+  private static List<List<String>> parseOrNull(@Nullable String json) {
+    if (json == null || json.isBlank()) return null;
     try {
       List<List<String>> parsed = GSON.fromJson(json, TYPE.getType());
-      return parsed == null ? new ArrayList<>() : sanitize(parsed);
+      return parsed == null ? null : sanitize(parsed);
     } catch (Exception e) {
-      Log.w(TAG, "corrupted journal ignored", e);
-      return new ArrayList<>();
+      Log.w(TAG, "corrupted journal", e);
+      return null;
     }
   }
 

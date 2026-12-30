@@ -802,6 +802,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     executor.execute(
         () -> {
           ledger.requestStarted(request);
+          ledger.noPageTaken();
           docs.fail(docs.plan(request));
           syncJournal(); // a failed "scan" ends the open document
         });
@@ -970,7 +971,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           if (exitRequested) exit();
         },
         file -> {
-          captures.keepForRetry(file);
+          captures.keep(file, null); // its document is closed with the screen
           UIUtils.showToast(appCtx, R.string.batch_photo_added_later, Toast.LENGTH_LONG);
         },
         msg -> failCapture(msg, request));
@@ -1078,11 +1079,16 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             // The pipeline has already logged its own failures
             if (t instanceof BatchScanPipeline.PipelineException e) why = e.reason;
             else Log.w(TAG, "Processing failed", t);
+            // Where a kept photo belongs: asked before the failure is recorded
+            BatchScanPipeline.Page before = kind == Kind.NEW ? null : docs.appendTargetLastPage();
             docs.fail(kind);
             syncJournal();
             ledger.saveCorners(pipeline.lastCorners());
             // A failure that may pass keeps the photo; after a commit it is handled above
-            boolean kept = !committed && ledger.pageFailed(file, why.isDefinitive());
+            boolean kept =
+                !committed
+                    && ledger.pageFailed(
+                        file, why.isDefinitive(), request, before == null ? null : before.scanId());
             problem =
                 kept ? BatchExitReport.Problem.PHOTO_KEPT : BatchExitReport.Problem.NOT_SCANNED;
             String reason =
@@ -1218,8 +1224,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     final int failed = r.failed();
     final int missing = r.missing();
     final int waiting = r.waiting();
-    if (r.recovered() == 0 && failed == 0 && missing == 0 && waiting == 0) return;
+    if (r.recovered() == 0 && failed == 0 && missing == 0 && waiting == 0 && !r.unreadable()) {
+      return;
+    }
     List<String> lines = new ArrayList<>();
+    if (r.unreadable()) lines.add(appCtx.getString(R.string.batch_recovery_unreadable));
     if (r.recovered() > 0) {
       lines.add(appCtx.getString(R.string.batch_recovered, r.recovered()));
     }
@@ -1233,7 +1242,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       lines.add(appCtx.getString(R.string.batch_recovery_captures_waiting, waiting));
     }
     Log.i(TAG, "recovery: " + String.join("\n", lines));
-    postState(String.join("\n", lines), false, failed > 0 || missing > 0 || waiting > 0, null);
+    boolean error = failed > 0 || missing > 0 || waiting > 0 || r.unreadable();
+    postState(String.join("\n", lines), false, error, null);
   }
 
   private String reasonOrUnknown(@Nullable String reason) {

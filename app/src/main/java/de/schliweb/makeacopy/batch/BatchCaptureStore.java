@@ -21,9 +21,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * The page captures of the voice batch scan mode that wait to be processed, kept on disk so that
@@ -38,8 +42,9 @@ import java.util.function.Consumer;
  * Captures created by this process are "live" (their task is in the queue) until {@link #done}; the
  * others found at a later start are the {@link #leftovers()}. A leftover that fails for a reason
  * that may pass is kept for a later start; one that keeps failing is moved to {@code set_aside},
- * never deleted. Next to the captures, the last corners detected are kept: the fallback of the
- * pages still to process. Pure Java.
+ * never deleted. The sidecar also records the place of the page in the documents, as the id of the
+ * page it follows, so that a page made late never lands in another document. Next to the captures,
+ * the last corners detected are kept: the fallback of the pages still to process. Pure Java.
  */
 public final class BatchCaptureStore {
 
@@ -49,6 +54,12 @@ public final class BatchCaptureStore {
   private static final String TMP = ".tmp";
 
   private static final String SET_ASIDE = "set_aside";
+
+  /** The files of the store; CameraX writes its own temporary file in the same folder. */
+  private static final Pattern OWN = Pattern.compile("\\d{15}_\\d{6}\\.jpg(\\.json(\\.tmp)?)?");
+
+  // A CameraX file older than this process cannot be in use; the margin covers coarse file times
+  private static final long STALE_BEFORE = System.currentTimeMillis() - 5000;
 
   /** A capture processed this often without success is set aside: it may crash the app. */
   private static final int MAX_ATTEMPTS = 5;
@@ -62,13 +73,35 @@ public final class BatchCaptureStore {
    * @param attempts how often its recovery was started
    * @param fallback corners to use if none are detected, kept when its recovery was put off; or
    *     {@code null}
+   * @param placed whether {@code follows} is known
+   * @param follows id of the page (saved or still waiting) this one comes after; {@code null}: it
+   *     starts a document
+   * @param before id of a page made from a later capture that this one comes before, used when
+   *     {@code follows} is gone
    */
   public record Entry(
       File photo,
       BatchDocumentStack.Request request,
       BatchScanSettings.CropSpec crop,
       int attempts,
-      @Nullable double[][] fallback) {}
+      @Nullable double[][] fallback,
+      boolean placed,
+      @Nullable String follows,
+      @Nullable String before) {
+
+    Entry withAttempts(int n) {
+      return new Entry(photo, request, crop, n, fallback, placed, follows, before);
+    }
+
+    Entry withFallback(double[][] corners) {
+      return new Entry(photo, request, crop, attempts, corners, placed, follows, before);
+    }
+
+    Entry withPlace(
+        BatchDocumentStack.Request r, @Nullable String newFollows, @Nullable String newBefore) {
+      return new Entry(photo, r, crop, attempts, fallback, true, newFollows, newBefore);
+    }
+  }
 
   /**
    * What the processing of a leftover gave.
@@ -85,8 +118,13 @@ public final class BatchCaptureStore {
    * @param documents the journal's documents with the replayed pages
    * @param lost captures that will not be turned into a page (any more)
    * @param waiting captures left for a later start
+   * @param held the documents a waiting capture has its place in: not to be exported yet
    */
-  public record Replay(List<List<String>> documents, int lost, int waiting) {}
+  public record Replay(
+      List<List<String>> documents, int lost, int waiting, List<List<String>> held) {}
+
+  /** Where a capture goes: after a page, else before one, else (both null) in a new document. */
+  private record Place(@Nullable String after, @Nullable String before) {}
 
   private final File dir;
 
@@ -130,7 +168,7 @@ public final class BatchCaptureStore {
                 PHOTO));
     LIVE.add(file.getAbsolutePath()); // before it exists, so that it never looks left over
     try {
-      store(new Entry(file, request, crop, 0, null));
+      store(new Entry(file, request, crop, 0, null, false, null, null));
       if (!file.createNewFile()) throw new IOException("capture file exists: " + file);
     } catch (IOException | RuntimeException e) {
       done(file);
@@ -142,7 +180,7 @@ public final class BatchCaptureStore {
   /** Records that the processing of a leftover is about to start. @return the updated entry */
   @NonNull
   public Entry markAttempt(@NonNull Entry e) {
-    Entry next = new Entry(e.photo(), e.request(), e.crop(), e.attempts() + 1, e.fallback());
+    Entry next = e.withAttempts(e.attempts() + 1);
     write(next);
     return next;
   }
@@ -164,6 +202,18 @@ public final class BatchCaptureStore {
   }
 
   /**
+   * {@link #keepForRetry} with the place of the page, written before the capture stops being live.
+   *
+   * @param follows id of the page it comes after, {@code null}: it starts a document
+   */
+  public void keep(@NonNull File photo, @Nullable String follows) {
+    Entry e = read(photo);
+    // An unreadable sidecar is left as it is, for the recovery to set aside
+    if (e.attempts() < MAX_ATTEMPTS) write(e.withPlace(e.request(), follows, null));
+    keepForRetry(photo);
+  }
+
+  /**
    * The captures no longer live, in capture order. Deletes what is incomplete: empty photos
    * (nothing was shot) and sidecars without photo (already processed). A photo without sidecar is
    * set aside.
@@ -175,9 +225,13 @@ public final class BatchCaptureStore {
     if (names == null) return entries;
     Arrays.sort(names);
     for (String name : names) {
-      int end = name.indexOf(PHOTO);
-      if (end < 0) continue;
-      File photo = new File(dir, name.substring(0, end + PHOTO.length()));
+      if (name.startsWith("CameraX")) {
+        File temp = new File(dir, name);
+        if (temp.lastModified() < STALE_BEFORE) delete(temp); // left by a kill
+        continue;
+      }
+      if (!OWN.matcher(name).matches()) continue;
+      File photo = new File(dir, name.substring(0, name.indexOf(PHOTO) + PHOTO.length()));
       if (LIVE.contains(photo.getAbsolutePath())) continue;
       if (name.endsWith(TMP) || !photo.isFile()) {
         delete(new File(dir, name));
@@ -196,18 +250,19 @@ public final class BatchCaptureStore {
   }
 
   /**
-   * Turns the leftovers into pages and sorts them into the documents of the journal, with the same
-   * rules as during a session. One exception: a retake only replaces a page made by this replay.
-   * What came before it in the session (a failed attempt, "annule") is not recorded, so it may have
-   * been meant to add a page; a duplicate can be deleted by hand, a deleted good page is lost.
+   * Turns the leftovers into pages and puts each at its place in the documents of the journal:
+   * right after the page it follows. If that capture is still waiting or gave no page, its own
+   * place is taken; if nothing is left of it, a new document. A retake only replaces a page made by
+   * this replay (one saved before may be a good page), and makes a waiting capture it retakes
+   * redundant.
    *
-   * <p>A capture whose page is in the journal already is only deleted. A failure that may pass
-   * stops the replay: that capture and all later ones stay, so that the pages keep their order. So
-   * does a failed save, which leaves the documents as they were before that capture.
+   * <p>A capture whose page is in the journal already is only deleted. After a failure that may
+   * pass the capture stays and the others are processed. A failed save ends the replay: the
+   * documents stay as before that capture, and the rest waits.
    *
    * @param documents the journal
-   * @param openPageId a page of the document that was open, to which "suite" may still append; it
-   *     is the open one only if it is the last and contains this id
+   * @param openPageId a page of the document that was open, after which the captures not placed yet
+   *     go on; it is the open one only if it is the last and contains this id
    * @param process makes a page of a capture, with the given corners as fallback (or {@code null})
    * @param deletePage deletes a page replaced by a retake
    * @param save persists the documents and the open page, after each capture; false if the
@@ -221,34 +276,25 @@ public final class BatchCaptureStore {
       @NonNull Consumer<String> deletePage,
       @NonNull BiPredicate<List<List<String>>, String> save) {
     List<Entry> entries = uncommitted(documents);
-    if (entries.isEmpty()) return new Replay(documents, 0, 0);
-    List<List<String>> others = BatchExportJournal.sanitize(documents);
-    BatchDocumentStack<String, Object> stack = new BatchDocumentStack<>();
-    if (openPageId != null
-        && !others.isEmpty()
-        && others.get(others.size() - 1).contains(openPageId)) {
-      BatchDocumentStack.Kind kind = BatchDocumentStack.Kind.NEW;
-      for (String id : others.remove(others.size() - 1)) {
-        stack.commit(kind, id);
-        kind = BatchDocumentStack.Kind.APPEND;
-      }
-    }
+    if (entries.isEmpty()) return new Replay(documents, 0, 0, List.of());
     List<List<String>> result = BatchExportJournal.sanitize(documents);
-    boolean lastPageReplayed = false;
+    // Once every place is written, the open page must not attract later captures
+    String open = place(entries, result, openPageId) ? null : openPageId;
+    save.test(result, open);
+    Map<String, Entry> unfinished = new LinkedHashMap<>(); // by page id, in capture order
+    for (Entry e : entries) unfinished.put(pageId(e.photo()), e);
+    Set<String> made = new HashSet<>();
     int lost = 0;
     double[][] corners = loadCorners();
     boolean detected = false; // by this replay: newer than what was kept with a capture
-    for (int i = 0; i < entries.size(); i++) {
-      Entry e = entries.get(i);
-      BatchDocumentStack.Kind kind = stack.plan(e.request());
-      if (kind == BatchDocumentStack.Kind.REPLACE && !lastPageReplayed) {
-        kind = BatchDocumentStack.Kind.APPEND;
-      }
+    for (String own : new ArrayList<>(unfinished.keySet())) {
+      Entry e = unfinished.get(own);
+      if (e == null) continue;
       String id = null;
       boolean definitive = false;
       if (e.attempts() < MAX_ATTEMPTS) {
         e = markAttempt(e);
-        entries.set(i, e); // a capture left waiting keeps its counted attempt
+        unfinished.put(own, e); // a capture left waiting keeps its counted attempt
         double[][] seed = !detected && e.fallback() != null ? e.fallback() : corners;
         try {
           Result r = process.apply(e, seed);
@@ -263,75 +309,263 @@ public final class BatchCaptureStore {
           Log.w(TAG, "leftover capture failed", ex);
         }
         if (id == null && !definitive && e.attempts() < MAX_ATTEMPTS) {
-          return stop(result, lost, entries.subList(i, entries.size()), corners);
+          // The next session replaces the corners file
+          if (e.fallback() == null && corners != null) {
+            e = e.withFallback(corners);
+            write(e);
+            unfinished.put(own, e);
+          }
+          continue;
         }
       }
+      List<List<String>> next = BatchExportJournal.sanitize(result);
+      Place place = null;
       String replaced = null;
-      if (id == null) {
-        stack.fail(kind);
-      } else {
-        replaced = stack.commit(kind, id).replaced();
-        lastPageReplayed = true;
-      }
-      List<List<String>> next = new ArrayList<>(others);
-      for (BatchDocumentStack.Document<String, Object> d : stack.unexportedDocuments()) {
-        next.add(d.pages());
+      Entry retaken = null;
+      if (id != null) {
+        place = resolve(e, next, unfinished);
+        String follows = e.follows();
+        if (e.request() == BatchDocumentStack.Request.REFAIS && follows != null) {
+          if (made.contains(follows) && contains(next, follows)) replaced = follows;
+          else if (!contains(next, follows)) retaken = unfinished.get(follows);
+        }
+        insert(next, id, place, replaced);
+        // Before the save: harmless if that fails, and nothing can be lost after it
+        if (place.after() == null) markBefore(e, id, unfinished);
       }
       // Without the journal the page would be unknown once its photo is gone
-      if (!save.test(next, stack.appendTargetLastPage())) {
-        return stop(result, lost, entries.subList(i, entries.size()), corners);
-      }
+      if (!save.test(next, open)) return stop(result, lost, unfinished, corners);
       result = next;
-      if (id == null) lost++;
-      if (replaced != null) deletePage.accept(replaced);
-      if (id == null && !definitive) setAside(e.photo());
-      else done(e.photo());
+      unfinished.remove(own);
+      if (id == null) {
+        lost++;
+        handOver(e, unfinished);
+        if (definitive) done(e.photo());
+        else setAside(e.photo());
+        continue;
+      }
+      made.add(id);
+      if (replaced != null) {
+        redirect(replaced, id, unfinished, null);
+        deletePage.accept(replaced);
+      } else if (place.after() != null) {
+        // Later captures that follow the same page come after this one
+        redirect(place.after(), id, unfinished, e.photo().getName());
+      }
+      if (retaken != null) {
+        String retakenId = pageId(retaken.photo());
+        unfinished.remove(retakenId);
+        redirect(retakenId, id, unfinished, null);
+        done(retaken.photo()); // first: a kill in between leaves the retake, which is only deleted
+      }
+      done(e.photo());
     }
-    return new Replay(result, lost, 0);
+    return new Replay(result, lost, unfinished.size(), held(result, unfinished));
   }
 
-  /** Ends a replay early: {@code waiting} stays for a later start. */
+  /** Ends a replay early: what is unfinished stays for a later start. */
   private Replay stop(
-      List<List<String>> documents, int lost, List<Entry> waiting, @Nullable double[][] corners) {
-    keepFallback(waiting, corners);
-    return new Replay(documents, lost, waiting.size());
+      List<List<String>> documents,
+      int lost,
+      Map<String, Entry> unfinished,
+      @Nullable double[][] corners) {
+    keepFallback(unfinished.values(), corners);
+    return new Replay(documents, lost, unfinished.size(), held(documents, unfinished));
+  }
+
+  /**
+   * Gives the captures not placed yet their place, in capture order: "scan" starts a document,
+   * "suite" and "refais" follow the capture before them, the first one the open document.
+   *
+   * @return false if a place could not be written
+   */
+  private boolean place(
+      List<Entry> entries, List<List<String>> documents, @Nullable String openPageId) {
+    String previous = null;
+    if (openPageId != null && !documents.isEmpty()) {
+      List<String> last = documents.get(documents.size() - 1);
+      if (last.contains(openPageId)) previous = last.get(last.size() - 1);
+    }
+    List<Entry> placed = new ArrayList<>();
+    for (int i = 0; i < entries.size(); i++) {
+      Entry e = entries.get(i);
+      if (e.placed()) continue;
+      String follows = e.request() == BatchDocumentStack.Request.SCAN ? null : previous;
+      e = e.withPlace(e.request(), follows, null);
+      entries.set(i, e);
+      placed.add(e);
+      previous = pageId(e.photo());
+    }
+    // Last first: after a kill the unwritten ones are the earliest, which get the same places again
+    for (int i = placed.size() - 1; i >= 0; i--) {
+      try {
+        store(placed.get(i));
+      } catch (IOException ex) {
+        Log.w(TAG, "cannot write capture sidecar", ex);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean contains(List<List<String>> documents, @Nullable String id) {
+    return id != null && documents.stream().anyMatch(d -> d.contains(id));
+  }
+
+  private static Place resolve(
+      Entry e, List<List<String>> documents, Map<String, Entry> unfinished) {
+    Set<String> seen = new HashSet<>();
+    String after = e.follows();
+    String before = contains(documents, e.before()) ? e.before() : null;
+    while (after != null && !contains(documents, after)) {
+      Entry waiting = unfinished.get(after);
+      if (waiting == null || !seen.add(after)) return new Place(null, before);
+      if (before == null && contains(documents, waiting.before())) before = waiting.before();
+      after = waiting.follows();
+    }
+    return new Place(after, before);
+  }
+
+  private static void insert(
+      List<List<String>> documents, String id, Place place, @Nullable String replaced) {
+    String anchor =
+        replaced != null ? replaced : place.after() != null ? place.after() : place.before();
+    for (List<String> doc : documents) {
+      int at = anchor == null ? -1 : doc.indexOf(anchor);
+      if (at < 0) continue;
+      if (replaced != null) doc.set(at, id);
+      else doc.add(place.after() != null ? at + 1 : at, id);
+      return;
+    }
+    documents.add(new ArrayList<>(List.of(id)));
+  }
+
+  /**
+   * A page was made with no page before it, while captures it follows are still waiting: they
+   * belong before it.
+   */
+  private void markBefore(Entry e, String id, Map<String, Entry> unfinished) {
+    Set<String> seen = new HashSet<>();
+    String key = e.follows();
+    while (key != null && seen.add(key)) {
+      Entry waiting = unfinished.get(key);
+      if (waiting == null) return;
+      Entry marked = waiting.withPlace(waiting.request(), waiting.follows(), id);
+      write(marked);
+      unfinished.put(key, marked);
+      key = waiting.follows();
+    }
+  }
+
+  /**
+   * {@code gone} gave no page: the captures that follow it take its place. A retake of it has no
+   * page to replace, unless it was a retake itself.
+   */
+  private void handOver(Entry gone, Map<String, Entry> unfinished) {
+    String id = pageId(gone.photo());
+    for (Map.Entry<String, Entry> m : unfinished.entrySet()) {
+      Entry f = m.getValue();
+      if (!id.equals(f.follows())) continue;
+      BatchDocumentStack.Request request =
+          gone.request() == BatchDocumentStack.Request.REFAIS ? f.request() : added(f.request());
+      Entry next =
+          f.withPlace(request, gone.follows(), f.before() != null ? f.before() : gone.before());
+      write(next);
+      m.setValue(next);
+    }
+  }
+
+  /**
+   * The captures that follow the page {@code from} now follow {@code to}, and are added after it
+   * rather than replace it.
+   *
+   * @param later only those captured after the photo of this name, or {@code null} for all
+   */
+  private void redirect(
+      String from, String to, Map<String, Entry> unfinished, @Nullable String later) {
+    for (Map.Entry<String, Entry> m : unfinished.entrySet()) {
+      Entry f = m.getValue();
+      // Capture file names sort in capture order
+      if (later != null && f.photo().getName().compareTo(later) < 0) continue;
+      boolean follows = from.equals(f.follows());
+      boolean before = from.equals(f.before());
+      if (!follows && !before) continue;
+      Entry next =
+          f.withPlace(
+              follows ? added(f.request()) : f.request(),
+              follows ? to : f.follows(),
+              before ? to : f.before());
+      write(next);
+      m.setValue(next);
+    }
+  }
+
+  private static BatchDocumentStack.Request added(BatchDocumentStack.Request request) {
+    return request == BatchDocumentStack.Request.REFAIS
+        ? BatchDocumentStack.Request.SUITE
+        : request;
+  }
+
+  /** The documents a waiting capture will go into. */
+  private static List<List<String>> held(
+      List<List<String>> documents, Map<String, Entry> unfinished) {
+    Set<String> anchors = new HashSet<>();
+    for (Entry e : unfinished.values()) {
+      Place p = resolve(e, documents, unfinished);
+      anchors.add(p.after() != null ? p.after() : p.before());
+    }
+    List<List<String>> held = new ArrayList<>();
+    for (List<String> doc : documents) {
+      if (doc.stream().anyMatch(anchors::contains)) held.add(doc);
+    }
+    return held;
   }
 
   /**
    * Leaves the leftovers for a later start without processing them, when pages cannot be saved now;
-   * as {@link #replay} does, deletes those the journal's documents already have.
-   *
-   * @return how many are waiting
+   * as {@link #replay} does, places them and deletes those the journal's documents already have.
    */
-  public int defer(@NonNull List<List<String>> documents) {
+  @NonNull
+  public Replay defer(@NonNull List<List<String>> documents, @Nullable String openPageId) {
     List<Entry> waiting = uncommitted(documents);
+    List<List<String>> docs = BatchExportJournal.sanitize(documents);
+    place(waiting, docs, openPageId);
     keepFallback(waiting, loadCorners());
-    return waiting.size();
+    Map<String, Entry> unfinished = new LinkedHashMap<>();
+    for (Entry e : waiting) unfinished.put(pageId(e.photo()), e);
+    return new Replay(documents, 0, waiting.size(), held(docs, unfinished));
   }
 
   /**
    * The leftovers whose page is not in the documents. The others were saved just before a kill and
-   * are deleted here, also those behind a capture that stops the replay: their documents are
-   * exported and leave the journal, after which they would be processed a second time.
+   * are deleted here: their documents are exported and leave the journal, after which they would be
+   * processed a second time.
    */
   private List<Entry> uncommitted(List<List<String>> documents) {
     Set<String> committed = new HashSet<>();
     for (List<String> doc : BatchExportJournal.sanitize(documents)) committed.addAll(doc);
-    List<Entry> entries = new ArrayList<>();
+    Map<String, Entry> entries = new LinkedHashMap<>();
+    List<Entry> saved = new ArrayList<>();
     for (Entry e : leftovers()) {
-      if (committed.contains(pageId(e.photo()))) done(e.photo());
-      else entries.add(e);
+      if (committed.contains(pageId(e.photo()))) saved.add(e);
+      else entries.put(pageId(e.photo()), e);
     }
-    return entries;
+    for (Entry e : saved) {
+      // A saved retake of a capture that was still waiting made that one redundant
+      if (e.request() == BatchDocumentStack.Request.REFAIS && e.follows() != null) {
+        Entry retaken = entries.remove(e.follows());
+        if (retaken != null) done(retaken.photo());
+      }
+      done(e.photo());
+    }
+    return new ArrayList<>(entries.values());
   }
 
   /** The next session replaces the corners file: waiting captures take the corners with them. */
-  private void keepFallback(List<Entry> entries, @Nullable double[][] corners) {
+  private void keepFallback(Collection<Entry> entries, @Nullable double[][] corners) {
     if (corners == null) return;
     for (Entry e : entries) {
-      if (e.fallback() == null) {
-        write(new Entry(e.photo(), e.request(), e.crop(), e.attempts(), corners));
-      }
+      if (e.fallback() == null) write(e.withFallback(corners));
     }
   }
 
@@ -437,6 +671,9 @@ public final class BatchCaptureStore {
     }
     json.addProperty("attempts", e.attempts());
     if (e.fallback() != null) json.add("fallback", toJson(e.fallback()));
+    json.addProperty("placed", e.placed());
+    if (e.follows() != null) json.addProperty("follows", e.follows());
+    if (e.before() != null) json.addProperty("before", e.before());
     writeAtomically(sidecar(e.photo()), json.toString());
   }
 
@@ -456,7 +693,10 @@ public final class BatchCaptureStore {
               corners,
               readAspect(json)),
           json.get("attempts").getAsInt(),
-          json.has("fallback") ? fromJson(json.getAsJsonArray("fallback")) : null);
+          json.has("fallback") ? fromJson(json.getAsJsonArray("fallback")) : null,
+          json.has("placed") && json.get("placed").getAsBoolean(),
+          json.has("follows") ? json.get("follows").getAsString() : null,
+          json.has("before") ? json.get("before").getAsString() : null);
     } catch (Exception e) {
       Log.w(TAG, "unreadable capture sidecar", e);
       return new Entry(
@@ -464,6 +704,9 @@ public final class BatchCaptureStore {
           BatchDocumentStack.Request.SUITE,
           new BatchScanSettings.CropSpec(BatchScanSettings.CropMode.AUTO, null),
           MAX_ATTEMPTS,
+          null,
+          true,
+          null,
           null);
     }
   }

@@ -39,8 +39,9 @@ public final class BatchRecovery {
    * @param failed documents not exported
    * @param missing pages that are gone
    * @param waiting captures left for a later start
+   * @param unreadable the journal could not be read and was set aside
    */
-  public record Outcome(int recovered, int failed, int missing, int waiting) {}
+  public record Outcome(int recovered, int failed, int missing, int waiting, boolean unreadable) {}
 
   private final Context app;
   private final DocQuadRunner docQuadRunner;
@@ -76,33 +77,41 @@ public final class BatchRecovery {
   @NonNull
   public Outcome run(@NonNull Runnable syncJournal) {
     List<List<String>> pending = ledger.journal().load();
+    boolean unreadable = ledger.journal().takeUnreadable();
     CompletedScansRegistry registry = CompletedScansRegistry.get(app);
     int lost = 0;
-    int waiting;
     // An unreadable registry cannot take new pages: the captures wait for a later start
+    BatchCaptureStore.Replay replay;
     if (registry.isReadable()) {
-      BatchCaptureStore.Replay replay = replayLeftovers(pending);
+      replay = replayLeftovers(pending);
       pending = replay.documents();
       lost = replay.lost();
-      waiting = replay.waiting();
     } else {
-      waiting = captures.defer(pending);
+      replay = captures.defer(pending, ledger.journal().loadOpenPage());
     }
+    int waiting = replay.waiting();
     // Waiting captures have their own copy now; this session starts without a fallback
     captures.clearCorners();
-    if (pending.isEmpty() && lost == 0 && waiting == 0) return new Outcome(0, 0, 0, 0);
+    if (pending.isEmpty() && lost == 0 && waiting == 0) {
+      return new Outcome(0, 0, 0, 0, unreadable);
+    }
     // Registry unreadable or damaged: a page it does not list is unknown, not gone. Such documents
     // stay in the journal for a later start.
     final List<List<String>> unknown =
         registry.isTrustworthy()
             ? List.of()
             : BatchExportJournal.withUnknownPages(pending, id -> registry.findById(id) != null);
+    // Documents a waiting capture belongs to are not exported before it had its chance
+    List<List<String>> aside = new ArrayList<>(unknown);
+    for (List<String> doc : replay.held()) {
+      if (!aside.contains(doc)) aside.add(doc);
+    }
     List<List<String>> todo = new ArrayList<>(pending);
-    todo.removeAll(unknown);
-    // Keeps these in the journal, with the unknown ones
+    todo.removeAll(aside);
+    // Keeps these in the journal
     Consumer<List<List<String>>> keep =
         stillPending -> {
-          List<List<String>> kept = new ArrayList<>(unknown);
+          List<List<String>> kept = new ArrayList<>(aside);
           kept.addAll(stillPending);
           ledger.setRecoveryFailed(kept);
           syncJournal.run();
@@ -132,7 +141,11 @@ public final class BatchRecovery {
     keep.accept(r.remaining());
     // Documents held back because of unknown pages are not exported either
     return new Outcome(
-        r.recovered(), r.remaining().size() + unknown.size(), r.missing() + lost, waiting);
+        r.recovered(),
+        r.remaining().size() + unknown.size(),
+        r.missing() + lost,
+        waiting,
+        unreadable);
   }
 
   /**

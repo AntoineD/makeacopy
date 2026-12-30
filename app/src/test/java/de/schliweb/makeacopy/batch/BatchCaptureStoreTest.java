@@ -27,7 +27,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -46,6 +49,10 @@ public class BatchCaptureStoreTest {
   private final List<String> processed = new ArrayList<>();
   private final List<double[][]> seeds = new ArrayList<>();
   private boolean saveFails;
+  private int savesLeft = Integer.MAX_VALUE;
+  // Page ids come from the photo names as in the app; the tests name pages after the photo content
+  private final Map<String, String> names = new HashMap<>();
+  private final Map<String, String> ids = new HashMap<>();
 
   @Before
   public void setUp() {
@@ -66,38 +73,77 @@ public class BatchCaptureStoreTest {
     return f;
   }
 
+  private File shotKept(Request request, String content, String follows) throws IOException {
+    File f = shot(request, AUTO, content);
+    store.keep(f, follows == null ? null : ids.getOrDefault(follows, follows));
+    return f;
+  }
+
+  /** The page id the capture will get, under the name {@code content}. */
+  private String register(File f, String content) {
+    String id = BatchCaptureStore.pageId(f);
+    names.put(id, content);
+    ids.put(content, id);
+    return id;
+  }
+
   /**
-   * Replays with the page id taken from the photo. "bad" fails for good, "busy" for now, "boom"
-   * throws; "seen:x" detects corners filled with x and gives the page x.
+   * Replays; a page is named after its photo's content. "bad…" fails for good, "busy…" for now,
+   * "boom" throws; "seen:x" detects corners filled with x and gives the page x.
    */
   private BatchCaptureStore.Replay replay(List<List<String>> docs, String openId) {
-    return store.replay(
-        docs,
-        openId,
-        (e, fallback) -> {
-          try {
-            String id = new String(Files.readAllBytes(e.photo().toPath()), StandardCharsets.UTF_8);
-            processed.add(id);
-            seeds.add(fallback);
-            if (id.equals("boom")) throw new IllegalStateException(id);
-            if (id.equals("bad")) return new BatchCaptureStore.Result(null, true, fallback);
-            if (id.equals("busy")) return new BatchCaptureStore.Result(null, false, fallback);
-            if (id.startsWith("seen:")) {
-              id = id.substring("seen:".length());
-              return new BatchCaptureStore.Result(id, false, corners(Double.parseDouble(id)));
-            }
-            return new BatchCaptureStore.Result(id, false, fallback);
-          } catch (IOException ex) {
-            throw new UncheckedIOException(ex);
-          }
-        },
-        deleted::add,
-        (d, open) -> {
-          if (saveFails) return false;
-          saved = d;
-          savedOpen = open;
-          return true;
-        });
+    BatchCaptureStore.Replay r =
+        store.replay(
+            raw(docs),
+            openId == null ? null : ids.getOrDefault(openId, openId),
+            (e, fallback) -> {
+              try {
+                String name =
+                    new String(Files.readAllBytes(e.photo().toPath()), StandardCharsets.UTF_8);
+                processed.add(name);
+                seeds.add(fallback);
+                if (name.equals("boom")) throw new IllegalStateException(name);
+                if (name.startsWith("bad")) {
+                  return new BatchCaptureStore.Result(null, true, fallback);
+                }
+                if (name.startsWith("busy")) {
+                  return new BatchCaptureStore.Result(null, false, fallback);
+                }
+                double[][] seen = fallback;
+                if (name.startsWith("seen:")) {
+                  name = name.substring("seen:".length());
+                  seen = corners(Double.parseDouble(name));
+                }
+                return new BatchCaptureStore.Result(register(e.photo(), name), false, seen);
+              } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+              }
+            },
+            id -> deleted.add(names.getOrDefault(id, id)),
+            (d, open) -> {
+              if (saveFails || savesLeft-- <= 0) return false;
+              saved = named(d);
+              savedOpen = open;
+              return true;
+            });
+    return new BatchCaptureStore.Replay(
+        named(r.documents()), r.lost(), r.waiting(), named(r.held()));
+  }
+
+  private List<List<String>> named(List<List<String>> docs) {
+    return docs.stream()
+        .map(d -> d.stream().map(id -> names.getOrDefault(id, id)).toList())
+        .toList();
+  }
+
+  private List<List<String>> raw(List<List<String>> docs) {
+    return docs.stream()
+        .map(d -> d.stream().map(n -> ids.getOrDefault(n, n)).toList())
+        .toList();
+  }
+
+  private static void rewrite(File photo, String content) throws IOException {
+    Files.write(photo.toPath(), content.getBytes(StandardCharsets.UTF_8));
   }
 
   private static double[][] corners(double v) {
@@ -195,6 +241,7 @@ public class BatchCaptureStoreTest {
     assertEquals(List.of(List.of("a")), r.documents());
     assertEquals(0, r.lost());
     assertEquals(2, r.waiting());
+    assertEquals(List.of(List.of("a")), r.held());
     assertEquals(List.of("b"), processed);
     assertEquals(first, store.leftovers().get(0).photo());
     assertEquals(2, store.leftovers().size());
@@ -204,16 +251,8 @@ public class BatchCaptureStoreTest {
   public void failedSaveDeletesNoReplacedPageAndCountsNoLoss() throws IOException {
     leftover(Request.SUITE, "b");
     leftover(Request.REFAIS, "b2");
-    int[] saves = {0};
-    BatchCaptureStore.Replay r =
-        store.replay(
-            List.of(),
-            null,
-            (e, fallback) ->
-                new BatchCaptureStore.Result(
-                    e.request() == Request.SUITE ? "b" : "b2", false, fallback),
-            deleted::add,
-            (d, open) -> saves[0]++ == 0);
+    savesLeft = 2; // the one after placing, then that of "b"
+    BatchCaptureStore.Replay r = replay(List.of(), null);
     assertEquals(List.of(List.of("b")), r.documents());
     assertEquals(1, r.waiting());
     assertTrue(deleted.isEmpty());
@@ -250,7 +289,7 @@ public class BatchCaptureStoreTest {
     BatchCaptureStore.Replay r = replay(List.of(List.of("x"), List.of("a", "b")), "b");
     assertEquals(List.of(List.of("x"), List.of("a", "b", "c")), r.documents());
     assertEquals(r.documents(), saved);
-    assertEquals("c", savedOpen);
+    assertNull(savedOpen); // every capture has its place: nothing may follow the open page any more
     assertEquals(0, r.lost());
     assertTrue(store.leftovers().isEmpty());
   }
@@ -315,42 +354,268 @@ public class BatchCaptureStoreTest {
   }
 
   @Test
-  public void temporaryFailureStopsTheReplayAndKeepsTheOrder() throws IOException {
-    leftover(Request.SUITE, "b");
+  public void temporaryFailureHoldsItsDocumentAndTheOthersAreProcessed() throws IOException {
     File busy = leftover(Request.SUITE, "busy");
-    File later = leftover(Request.SUITE, "c");
-    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), "a");
-    assertEquals(List.of(List.of("a", "b")), r.documents());
-    assertEquals(0, r.lost());
-    assertEquals(2, r.waiting());
-    assertEquals(List.of("b", "busy"), processed);
-    List<BatchCaptureStore.Entry> left = store.leftovers();
-    assertEquals(busy, left.get(0).photo());
-    assertEquals(later, left.get(1).photo());
-    assertEquals(1, left.get(0).attempts());
-    assertEquals(0, left.get(1).attempts());
+    leftover(Request.SUITE, "d");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("x"), List.of("a", "b")), "b");
+    assertEquals(List.of(List.of("x"), List.of("a", "b", "d")), r.documents());
+    assertEquals(List.of(List.of("a", "b", "d")), r.held());
+    assertEquals(1, r.waiting());
+    assertEquals(1, store.leftovers().get(0).attempts());
+
+    rewrite(busy, "c");
+    r = replay(r.documents(), null);
+    assertEquals(List.of(List.of("x"), List.of("a", "b", "c", "d")), r.documents());
+    assertTrue(r.held().isEmpty());
+    assertTrue(store.leftovers().isEmpty());
   }
 
   @Test
-  public void stoppingAtOnceKeepsTheOpenDocument() throws IOException {
+  public void capturesThatAllFailWaitAndKeepTheirOrder() throws IOException {
+    File c = leftover(Request.SUITE, "busy c");
+    File d = leftover(Request.SUITE, "busy d");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), "a");
+    assertEquals(List.of(List.of("a")), r.documents());
+    assertEquals(List.of(List.of("a")), r.held());
+    assertEquals(2, r.waiting());
+    rewrite(c, "c");
+    rewrite(d, "d");
+    assertEquals(List.of(List.of("a", "c", "d")), replay(r.documents(), null).documents());
+  }
+
+  @Test
+  public void boomIsAPassingFailure() throws IOException {
     leftover(Request.SUITE, "boom");
     BatchCaptureStore.Replay r = replay(List.of(List.of("x"), List.of("a")), "a");
     assertEquals(List.of(List.of("x"), List.of("a")), r.documents());
+    assertEquals(List.of(List.of("a")), r.held());
     assertEquals(1, r.waiting());
-    assertNull(saved);
   }
 
   @Test
-  public void repeatedTemporaryFailureIsSetAsideAndTheReplayGoesOn() throws IOException {
+  public void repeatedTemporaryFailureIsSetAsideAndReleasesTheDocument() throws IOException {
     File f = leftover(Request.SUITE, "busy");
     leftover(Request.SUITE, "b");
-    for (int i = 0; i < 4; i++) assertEquals(2, replay(List.of(), null).waiting());
-    BatchCaptureStore.Replay r = replay(List.of(), null);
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), "a");
+    for (int i = 0; i < 3; i++) {
+      assertEquals(List.of(List.of("a", "b")), r.held());
+      r = replay(r.documents(), null);
+    }
+    r = replay(r.documents(), null);
     assertEquals(1, r.lost());
     assertEquals(0, r.waiting());
-    assertEquals(List.of(List.of("b")), r.documents());
+    assertTrue(r.held().isEmpty());
+    assertEquals(List.of(List.of("a", "b")), r.documents());
     assertTrue(setAside(f).isFile());
     assertTrue(store.leftovers().isEmpty());
+  }
+
+  /** The follower of a capture that is given up takes its place. */
+  @Test
+  public void followersOfACaptureSetAsideAreLinkedToItsPlace() throws IOException {
+    File c = leftover(Request.SUITE, "busy c");
+    File d = leftover(Request.SUITE, "busy d");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a"), List.of("x")), "x");
+    for (int i = 0; i < 3; i++) store.markAttempt(store.leftovers().get(0));
+    store.markAttempt(store.leftovers().get(0));
+    r = replay(r.documents(), null);
+    assertEquals(1, r.lost());
+    assertTrue(setAside(c).isFile());
+    assertEquals(ids.getOrDefault("x", "x"), store.leftovers().get(0).follows());
+    rewrite(d, "d");
+    assertEquals(
+        List.of(List.of("a"), List.of("x", "d")), replay(r.documents(), null).documents());
+  }
+
+  /** "suite" kept from document 1 while document 2 was open. */
+  @Test
+  public void keptPageGoesBackIntoItsOwnDocument() throws IOException {
+    shotKept(Request.SUITE, "late", "a");
+    assertEquals(
+        List.of(List.of("a", "late", "b"), List.of("z")),
+        replay(List.of(List.of("a", "b"), List.of("z")), "z").documents());
+  }
+
+  @Test
+  public void keptPageOfAnExportedDocumentGetsItsOwn() throws IOException {
+    shotKept(Request.SUITE, "late", "gone");
+    assertEquals(
+        List.of(List.of("z"), List.of("late")), replay(List.of(List.of("z")), "z").documents());
+  }
+
+  @Test
+  public void keptScanAndItsPagesStayOneDocument() throws IOException {
+    File scan = shotKept(Request.SCAN, "s", null);
+    String id = register(scan, "s");
+    shotKept(Request.SUITE, "t", id);
+    assertEquals(
+        List.of(List.of("z"), List.of("s", "t")), replay(List.of(List.of("z")), "z").documents());
+  }
+
+  /** The first page of a document fails for now while its next pages are made. */
+  @Test
+  public void failedFirstPageComesBeforeThePagesThatFollowedIt() throws IOException {
+    File s1 = leftover(Request.SCAN, "busy s");
+    File s2 = leftover(Request.SUITE, "busy t");
+    leftover(Request.SUITE, "u");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("z")), "z");
+    assertEquals(List.of(List.of("z"), List.of("u")), r.documents());
+    assertEquals(List.of(List.of("u")), r.held());
+    rewrite(s1, "s");
+    rewrite(s2, "t");
+    r = replay(r.documents(), null);
+    assertEquals(List.of(List.of("z"), List.of("s", "t", "u")), r.documents());
+    assertTrue(r.held().isEmpty());
+  }
+
+  @Test
+  public void waitingPagesStayInOrderWhenOnlyALaterOneSucceedsNext() throws IOException {
+    File s1 = leftover(Request.SCAN, "busy s");
+    File s2 = leftover(Request.SUITE, "busy t");
+    leftover(Request.SUITE, "u");
+    BatchCaptureStore.Replay r = replay(List.of(), null);
+    rewrite(s2, "t");
+    r = replay(r.documents(), null);
+    assertEquals(List.of(List.of("t", "u")), r.documents());
+    rewrite(s1, "s");
+    assertEquals(List.of(List.of("s", "t", "u")), replay(r.documents(), null).documents());
+  }
+
+  /** Two photos kept after the same page, the first one made in this replay. */
+  @Test
+  public void capturesAfterTheSamePageKeepTheirOrder() throws IOException {
+    shotKept(Request.SUITE, "b", "a");
+    File c = shotKept(Request.REFAIS, "busy", "a");
+    shotKept(Request.SUITE, "d", "a");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a", "e")), null);
+    assertEquals(List.of(List.of("a", "b", "d", "e")), r.documents());
+    rewrite(c, "c");
+    // "c" follows the last page made before it, and does not replace it
+    assertEquals(
+        List.of(List.of("a", "b", "c", "d", "e")), replay(r.documents(), null).documents());
+    assertTrue(deleted.isEmpty());
+  }
+
+  @Test
+  public void retakeSupersedesTheCaptureStillWaiting() throws IOException {
+    File b = leftover(Request.SUITE, "busy");
+    leftover(Request.REFAIS, "b2");
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), "a");
+    assertEquals(List.of(List.of("a", "b2")), r.documents());
+    assertEquals(0, r.waiting());
+    assertTrue(r.held().isEmpty());
+    assertFalse(b.exists());
+    assertTrue(deleted.isEmpty());
+  }
+
+  @Test
+  public void retakeOfAFailedCaptureNeverReplacesAnEarlierPage() throws IOException {
+    leftover(Request.SUITE, "b");
+    leftover(Request.SUITE, "bad");
+    leftover(Request.REFAIS, "c");
+    assertEquals(
+        List.of(List.of("a", "b", "c")), replay(List.of(List.of("a")), "a").documents());
+    assertTrue(deleted.isEmpty());
+  }
+
+  @Test
+  public void sidecarWithoutPlaceIsPlacedAsBefore() throws IOException {
+    File old = leftover(Request.SUITE, "b");
+    Files.write(
+        new File(old.getPath() + ".json").toPath(),
+        "{\"request\":\"SUITE\",\"mode\":\"AUTO\",\"attempts\":0}"
+            .getBytes(StandardCharsets.UTF_8));
+    assertEquals(List.of(List.of("a", "b")), replay(List.of(List.of("a")), "a").documents());
+  }
+
+  /** A kill after the places were written and before anything was processed. */
+  @Test
+  public void killBetweenPlacingAndProcessing() throws IOException {
+    leftover(Request.SCAN, "s");
+    leftover(Request.SUITE, "t");
+    store.defer(List.of(List.of("a")), "a");
+    assertEquals(
+        List.of(List.of("a"), List.of("s", "t")), replay(List.of(List.of("a")), null).documents());
+  }
+
+  /** The unwritten places of a kill while placing are those of the earliest captures. */
+  @Test
+  public void killWhilePlacingGivesTheSamePlacesAgain() throws IOException {
+    leftover(Request.SUITE, "b");
+    File scan = leftover(Request.SCAN, "s");
+    leftover(Request.SUITE, "t");
+    store.defer(List.of(List.of("a")), "a");
+    File first = store.leftovers().get(0).photo();
+    Files.write(
+        new File(first.getPath() + ".json").toPath(),
+        "{\"request\":\"SUITE\",\"mode\":\"AUTO\",\"attempts\":0}"
+            .getBytes(StandardCharsets.UTF_8));
+    assertTrue(scan.isFile());
+    assertEquals(
+        List.of(List.of("a", "b"), List.of("s", "t")),
+        replay(List.of(List.of("a")), "a").documents());
+  }
+
+  @Test
+  public void killBetweenSaveAndDone() throws IOException {
+    File w = leftover(Request.SUITE, "busy");
+    File retake = leftover(Request.REFAIS, "b2");
+    store.defer(List.of(List.of("a")), "a");
+    String id = register(retake, "b2");
+    // The retake is in the journal, neither photo is deleted yet
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a", "b2")), null);
+    assertEquals(List.of(List.of("a", "b2")), r.documents());
+    assertTrue(processed.isEmpty());
+    assertFalse(w.exists());
+    assertFalse(retake.exists());
+    assertEquals(id, BatchCaptureStore.pageId(retake));
+  }
+
+  @Test
+  public void cameraTemporaryFileIsKeptWhileRecentAndDeletedWhenOld() throws IOException {
+    File dir = leftover(Request.SCAN, "a").getParentFile();
+    File recent = new File(dir, "CameraX1234.jpg");
+    File old = new File(dir, "CameraX5678.jpg");
+    Files.write(recent.toPath(), new byte[] {1});
+    Files.write(old.toPath(), new byte[] {1});
+    assertTrue(old.setLastModified(1000));
+    assertEquals(1, store.leftovers().size());
+    assertTrue(recent.isFile());
+    assertFalse(old.exists());
+  }
+
+  /** Without a passing failure, the documents are those the session's rules give. */
+  @Test
+  public void randomQueuesGiveTheSameDocumentsAsTheStack() throws IOException {
+    Random random = new Random(1);
+    for (int run = 0; run < 300; run++) {
+      store = new BatchCaptureStore(new File(tmp.getRoot(), "run" + run + "/captures"));
+      BatchDocumentStack<String, Object> stack = new BatchDocumentStack<>();
+      stack.commit(BatchDocumentStack.Kind.NEW, "a");
+      boolean replayed = false;
+      String queue = "";
+      int n = 1 + random.nextInt(6);
+      for (int i = 0; i < n; i++) {
+        Request request = Request.values()[random.nextInt(3)];
+        boolean bad = random.nextInt(4) == 0;
+        String content = (bad ? "bad" : "p") + run + "." + i;
+        leftover(request, content);
+        queue += request + " " + content + ", ";
+        BatchDocumentStack.Kind kind = stack.plan(request);
+        // A retake never replaced a page saved before the replay
+        if (kind == BatchDocumentStack.Kind.REPLACE && !replayed) {
+          kind = BatchDocumentStack.Kind.APPEND;
+        }
+        if (bad) {
+          stack.fail(kind);
+        } else {
+          stack.commit(kind, content);
+          replayed = true;
+        }
+      }
+      List<List<String>> expected = stack.documents().stream().map(d -> d.pages()).toList();
+      assertEquals(queue, expected, replay(List.of(List.of("a")), "a").documents());
+    }
   }
 
   @Test
@@ -378,7 +643,8 @@ public class BatchCaptureStoreTest {
     leftover(Request.SCAN, "a");
     File committed = leftover(Request.SCAN, "b");
     store.saveCorners(corners(1));
-    assertEquals(1, store.defer(List.of(List.of(BatchCaptureStore.pageId(committed)))));
+    assertEquals(
+        1, store.defer(List.of(List.of(BatchCaptureStore.pageId(committed))), null).waiting());
     assertFalse(committed.exists());
     assertEquals(0, store.leftovers().get(0).attempts());
     assertArrayEquals(corners(1), store.leftovers().get(0).fallback());
@@ -414,15 +680,12 @@ public class BatchCaptureStoreTest {
     File busy = leftover(Request.SCAN, "busy");
     leftover(Request.SCAN, "b");
     replay(List.of(), null);
-    for (BatchCaptureStore.Entry e : store.leftovers()) {
-      assertArrayEquals(corners(1), e.fallback());
-    }
+    assertArrayEquals(corners(1), store.leftovers().get(0).fallback());
     store.saveCorners(corners(2)); // the next session
     seeds.clear();
     Files.write(busy.toPath(), "a".getBytes(StandardCharsets.UTF_8));
     replay(List.of(), null);
     assertArrayEquals(corners(1), seeds.get(0));
-    assertArrayEquals(corners(1), seeds.get(1));
   }
 
   @Test

@@ -66,6 +66,7 @@
     <string name="batch_recovery_failed">Documents non exportés (nouvel essai au prochain lancement) : %1$d</string>
     <string name="batch_recovery_pages_missing">Pages manquantes dans les documents récupérés : %1$d</string>
     <string name="batch_recovery_captures_waiting">Photos pas encore traitées (nouvel essai au prochain lancement) : %1$d</string>
+    <string name="batch_recovery_unreadable">La liste des documents en attente d’export est illisible. Leurs pages restent dans les numérisations terminées (écran d’export, ajouter une page).</string>
     <string name="batch_summary_jpeg_numbered">JPEG (un fichier par page)</string>
     <string name="batch_summary_jpeg_zip">JPEG (ZIP)</string>
     <string name="batch_summary_ocr">OCR</string>

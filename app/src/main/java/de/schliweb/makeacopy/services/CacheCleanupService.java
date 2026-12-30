@@ -460,6 +460,8 @@ public class CacheCleanupService extends Service {
     try {
       String policy = preferences.getString("completed_scans_cleanup_policy", "NONE");
       if ("NONE".equals(policy)) return 0;
+      // Pages of an unreadable batch journal cannot be told apart: delete none
+      if (!BatchSessionPages.isProtectionComplete(getFilesDir())) return 0;
 
       CompletedScansRegistry registry = CompletedScansRegistry.get(this);
       long now = System.currentTimeMillis();

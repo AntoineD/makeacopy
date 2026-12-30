@@ -48,6 +48,11 @@ public final class BatchSessionPages {
     return ids;
   }
 
+  /** False if a journal cannot be read: pages may then be unprotected. */
+  public static boolean isProtectionComplete(@NonNull File filesDir) {
+    return !BatchExportJournal.forFilesDir(filesDir).hasUnreadable();
+  }
+
   /** The protected pages of all sessions (a copy). */
   @NonNull
   public static synchronized Set<String> all() {

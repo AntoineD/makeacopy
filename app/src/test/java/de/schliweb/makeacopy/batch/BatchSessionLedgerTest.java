@@ -11,6 +11,7 @@ package de.schliweb.makeacopy.batch;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import de.schliweb.makeacopy.batch.BatchDocumentStack.Request;
@@ -96,8 +97,8 @@ public class BatchSessionLedgerTest {
     File passing = photo();
     File definitive = photo();
 
-    assertTrue(ledger.pageFailed(passing, false));
-    assertFalse(ledger.pageFailed(definitive, true));
+    assertTrue(ledger.pageFailed(passing, false, Request.SCAN, null));
+    assertFalse(ledger.pageFailed(definitive, true, Request.SCAN, null));
 
     assertTrue(passing.exists());
     assertFalse(definitive.exists());
@@ -107,7 +108,7 @@ public class BatchSessionLedgerTest {
   @Test
   public void retakeDeletesTheKeptPhoto() throws IOException {
     File kept = photo();
-    ledger.pageFailed(kept, false);
+    ledger.pageFailed(kept, false, Request.SCAN, null);
 
     ledger.requestStarted(Request.REFAIS);
     ledger.retakeSaved();
@@ -119,7 +120,7 @@ public class BatchSessionLedgerTest {
   public void anotherRequestKeepsTheKeptPhotoForGood() throws IOException {
     for (Request other : new Request[] {Request.SCAN, Request.SUITE}) {
       File kept = photo();
-      ledger.pageFailed(kept, false);
+      ledger.pageFailed(kept, false, Request.SCAN, null);
 
       ledger.requestStarted(other);
       ledger.requestStarted(Request.REFAIS);
@@ -132,13 +133,63 @@ public class BatchSessionLedgerTest {
   @Test
   public void undoKeepsTheKeptPhotoForGood() throws IOException {
     File kept = photo();
-    ledger.pageFailed(kept, false);
+    ledger.pageFailed(kept, false, Request.SCAN, null);
 
     ledger.forgetKept();
     ledger.requestStarted(Request.REFAIS);
     ledger.retakeSaved();
 
     assertTrue(kept.exists());
+  }
+
+  private String keptFollows(Request request, String meantAfter) throws IOException {
+    File f = photo();
+    ledger.pageFailed(f, false, request, meantAfter);
+    return captures.leftovers().stream()
+        .filter(e -> e.photo().equals(f))
+        .findFirst()
+        .get()
+        .follows();
+  }
+
+  @Test
+  public void keptPhotoRecordsThePageItWasMeantToFollow() throws IOException {
+    assertEquals("p", keptFollows(Request.SUITE, "p"));
+    ledger.noPageTaken();
+    assertEquals("p", keptFollows(Request.REFAIS, "p"));
+    ledger.noPageTaken();
+    assertNull(keptFollows(Request.SCAN, null));
+  }
+
+  @Test
+  public void keptPhotoFollowsTheOneKeptJustBefore() throws IOException {
+    File scan = photo();
+    ledger.pageFailed(scan, false, Request.SCAN, null);
+    assertEquals(id(scan), keptFollows(Request.SUITE, null));
+    File kept = photo();
+    ledger.pageFailed(kept, false, Request.SUITE, "p");
+    assertEquals(id(kept), keptFollows(Request.REFAIS, "p"));
+  }
+
+  @Test
+  public void anythingBetweenForgetsTheKeptPhoto() throws IOException {
+    Runnable[] between = {
+      ledger::noPageTaken,
+      ledger::forgetKept,
+      () -> {
+        try {
+          ledger.pageSaved(photo());
+          ledger.pageFailed(photo(), true, Request.SUITE, "p");
+        } catch (IOException e) {
+          throw new java.io.UncheckedIOException(e);
+        }
+      }
+    };
+    for (Runnable event : between) {
+      ledger.pageFailed(photo(), false, Request.SUITE, "p");
+      event.run();
+      assertEquals("q", keptFollows(Request.SUITE, "q"));
+    }
   }
 
   @Test

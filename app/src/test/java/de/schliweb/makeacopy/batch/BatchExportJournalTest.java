@@ -271,4 +271,55 @@ public class BatchExportJournalTest {
     assertEquals(1, r.recovered());
     assertEquals(3, r.missing());
   }
+
+  private File damaged() throws IOException {
+    File f = new File(tmp.getRoot(), "pending.json");
+    Files.write(f.toPath(), "[[\"a\"".getBytes(StandardCharsets.UTF_8));
+    return f;
+  }
+
+  @Test
+  public void damagedFileIsSetAsideReportedAndNotOverwritten() throws IOException {
+    File f = damaged();
+    BatchExportJournal j = new BatchExportJournal(f);
+    assertTrue(j.load().isEmpty());
+    assertTrue(j.takeUnreadable());
+    assertFalse(j.takeUnreadable());
+    File aside = new File(f.getPath() + ".unreadable");
+    j.save(List.of(List.of("b")));
+    j.save(List.of());
+    assertEquals("[[\"a\"", new String(Files.readAllBytes(aside.toPath()), StandardCharsets.UTF_8));
+    assertTrue(j.hasUnreadable());
+
+    damaged(); // a second one does not take its place
+    j.load();
+    assertTrue(new File(f.getPath() + ".unreadable2").isFile());
+    assertTrue(aside.isFile());
+  }
+
+  @Test
+  public void setAsideFileReadableAgainIsMergedBeforeTheNewerDocuments() throws IOException {
+    File f = new File(tmp.getRoot(), "pending.json");
+    BatchExportJournal j = new BatchExportJournal(f);
+    j.save(List.of(List.of("new")));
+    File aside = new File(f.getPath() + ".unreadable");
+    Files.write(aside.toPath(), "[[\"old\"]]".getBytes(StandardCharsets.UTF_8));
+    assertEquals(Set.of("old", "new"), j.pageIds());
+    assertTrue("pageIds changes nothing", aside.isFile());
+
+    assertEquals(List.of(List.of("old"), List.of("new")), j.load());
+    assertFalse(aside.exists());
+    assertFalse(j.takeUnreadable());
+    assertFalse(j.hasUnreadable());
+    assertEquals(List.of(List.of("old"), List.of("new")), new BatchExportJournal(f).load());
+  }
+
+  @Test
+  public void pageIdsDoesNotSetAside() throws IOException {
+    File f = damaged();
+    BatchExportJournal j = new BatchExportJournal(f);
+    assertTrue(j.pageIds().isEmpty());
+    assertTrue(j.hasUnreadable());
+    assertTrue(f.isFile());
+  }
 }
