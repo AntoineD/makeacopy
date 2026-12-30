@@ -440,7 +440,7 @@ A small reduction in MAE alone does **not** justify a model that increases FAILs
   `corner_eval_report.md` (summary table) and `corner_eval_report.json` (per-sample corners and errors).
 - The test never fails on quality; it measures. Compare reports before/after a change.
 
-> ⚠️ `connected…AndroidTest` uninstalls the app after the run. The debug build shares the application id `de.schliweb.makeacopy`, so **use an emulator or a test device**, not a phone whose scans you want to keep.
+> ⚠️ `connected…AndroidTest` uninstalls the app after the run. This removes the installed debug build (`de.schliweb.makeacopy.voice`) and its data, so **use an emulator or a test device**, not a phone whose scans you want to keep.
 
 ### Running it on a phone without losing app data
 
@@ -453,11 +453,11 @@ adb install -r -t app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w \
   -e class de.schliweb.makeacopy.ui.crop.CornerPipelineEvalTest \
-  de.schliweb.makeacopy.test/androidx.test.runner.AndroidJUnitRunner
-adb pull /sdcard/Android/data/de.schliweb.makeacopy/files/corner_eval_report/ .
+  de.schliweb.makeacopy.voice.test/androidx.test.runner.AndroidJUnitRunner
+adb pull /sdcard/Android/data/de.schliweb.makeacopy.voice/files/corner_eval_report/ .
 ```
 
-`adb install -r` only works over an existing **debug** install (same signing key); it fails harmlessly over a release install. Afterwards `adb uninstall de.schliweb.makeacopy.test` removes the test APK (and the bundled photos) without touching the app.
+`adb install -r` only works over an existing **debug** install (same signing key); it fails harmlessly over a release install. Afterwards `adb uninstall de.schliweb.makeacopy.voice.test` removes the test APK (and the bundled photos) without touching the app.
 
 ### Evaluating a candidate model
 

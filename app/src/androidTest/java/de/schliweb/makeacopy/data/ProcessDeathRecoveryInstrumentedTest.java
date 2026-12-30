@@ -32,7 +32,7 @@ import org.junit.runners.MethodSorters;
  *
  * <pre>
  * am instrument ... -e class ...#phaseA_persistActiveDocument
- * adb shell am kill de.schliweb.makeacopy
+ * adb shell am kill de.schliweb.makeacopy.voice
  * am instrument ... -e class ...#phaseB_verifyRestoredAfterProcessDeath
  * </pre>
  *

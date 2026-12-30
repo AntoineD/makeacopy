@@ -50,11 +50,11 @@ import org.junit.runner.RunWith;
  *   <li>{@code scripts/spike_convert_latin_rec_to_ort.sh} (ONNX → ORT, basic-opt).
  *   <li>Push der Spike-Artefakte aufs Device:
  *       <pre>
- *       adb shell mkdir -p /sdcard/Android/data/de.schliweb.makeacopy/files/paddle-spike/latin
+ *       adb shell mkdir -p /sdcard/Android/data/de.schliweb.makeacopy.voice/files/paddle-spike/latin
  *       adb push paddle-spike/onnx/latin_PP-OCRv5_mobile_rec/rec.ort \
- *           /sdcard/Android/data/de.schliweb.makeacopy/files/paddle-spike/latin/rec.ort
+ *           /sdcard/Android/data/de.schliweb.makeacopy.voice/files/paddle-spike/latin/rec.ort
  *       adb push paddle-spike/onnx/latin_PP-OCRv5_mobile_rec/rec_dict.txt \
- *           /sdcard/Android/data/de.schliweb.makeacopy/files/paddle-spike/latin/rec_dict.txt
+ *           /sdcard/Android/data/de.schliweb.makeacopy.voice/files/paddle-spike/latin/rec_dict.txt
  *       </pre>
  * </ol>
  *

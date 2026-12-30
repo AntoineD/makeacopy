@@ -435,7 +435,10 @@ tasks.register("pullEvalReports") {
     description = "Pulls PaddleOCR eval JSON reports from device externalFilesDir('eval') into app/build/eval-reports/"
     group = "verification"
     doLast {
-        def appId = "de.schliweb.makeacopy"
+        // The id of the installed debug build, suffixes included
+        def appId = android.defaultConfig.applicationId +
+            (android.defaultConfig.applicationIdSuffix ?: "") +
+            (android.buildTypes.debug.applicationIdSuffix ?: "")
         def remoteDir = "/sdcard/Android/data/${appId}/files/eval"
         def localDir = layout.buildDirectory.dir("eval-reports").get().asFile
         localDir.mkdirs()

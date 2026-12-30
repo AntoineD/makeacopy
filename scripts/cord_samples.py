@@ -16,10 +16,10 @@ words of a row (row_id) left to right, rows top to bottom.
 
 Needs pillow. CORD stays on the developer's disk, not in the repository:
 
-    adb push <out dir> /sdcard/Android/data/de.schliweb.makeacopy/files/cord
-    adb shell am instrument -w -e samplesDir /sdcard/Android/data/de.schliweb.makeacopy/files/cord \
+    adb push <out dir> /sdcard/Android/data/de.schliweb.makeacopy.voice/files/cord
+    adb shell am instrument -w -e samplesDir /sdcard/Android/data/de.schliweb.makeacopy.voice/files/cord \
       -e class de.schliweb.makeacopy.utils.ocr.SampleSetEvalTest \
-      de.schliweb.makeacopy.test/androidx.test.runner.AndroidJUnitRunner
+      de.schliweb.makeacopy.voice.test/androidx.test.runner.AndroidJUnitRunner
 """
 
 import json
