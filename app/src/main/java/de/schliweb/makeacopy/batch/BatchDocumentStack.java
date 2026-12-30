@@ -108,10 +108,10 @@ public final class BatchDocumentStack<P, H> {
    *
    * @param kind what happened
    * @param removed the removed page (to delete), only for {@link UndoKind#REMOVED}
-   * @param reopened the document reopened because the open one became empty, or {@code null}
-   * @param reopenedHandle its export handle (to un-export), or {@code null} if it was not exported
+   * @param reopenedHandle export handle (to un-export) of the document reopened because the open
+   *     one became empty, or {@code null} if none was reopened or it was not exported
    */
-  public record Undo<P, H>(UndoKind kind, P removed, Document<P, H> reopened, H reopenedHandle) {}
+  public record Undo<P, H>(UndoKind kind, P removed, H reopenedHandle) {}
 
   /** Page counters for the UI. */
   public record Counts(int totalPages, int documentNumber, int currentPageCount) {}
@@ -214,13 +214,12 @@ public final class BatchDocumentStack<P, H> {
    * caller can un-export it; the pages stay).
    */
   public Undo<P, H> undo() {
-    if (documents.isEmpty()) return new Undo<>(UndoKind.NOTHING, null, null, null);
+    if (documents.isEmpty()) return new Undo<>(UndoKind.NOTHING, null, null);
     if (lastEvent == Event.FAILED) {
       lastEvent = Event.ARMED;
-      return new Undo<>(UndoKind.ARMED, null, null, null);
+      return new Undo<>(UndoKind.ARMED, null, null);
     }
     lastEvent = Event.UNDONE;
-    Document<P, H> reopened = null;
     H reopenedHandle = null;
     // The last document is always open here: only closeOpen() closes it, when leaving the screen.
     Document<P, H> doc = documents.get(documents.size() - 1);
@@ -230,12 +229,12 @@ public final class BatchDocumentStack<P, H> {
       documents.remove(documents.size() - 1);
       lastOpen = !documents.isEmpty();
       if (lastOpen) {
-        reopened = documents.get(documents.size() - 1);
+        Document<P, H> reopened = documents.get(documents.size() - 1);
         reopenedHandle = reopened.handle;
         reopened.handle = null;
       }
     }
-    return new Undo<>(UndoKind.REMOVED, removed, reopened, reopenedHandle);
+    return new Undo<>(UndoKind.REMOVED, removed, reopenedHandle);
   }
 
   // ---- closing ----

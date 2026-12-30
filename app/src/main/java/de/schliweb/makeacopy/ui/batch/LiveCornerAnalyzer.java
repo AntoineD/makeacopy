@@ -15,6 +15,7 @@ import android.graphics.PointF;
 import android.graphics.RectF;
 import android.os.Handler;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import androidx.annotation.NonNull;
@@ -25,12 +26,14 @@ import androidx.camera.view.PreviewView;
 import de.schliweb.makeacopy.ml.corners.CornerDetector;
 import de.schliweb.makeacopy.ml.corners.CornerDetectorFactory;
 import de.schliweb.makeacopy.ml.corners.DetectionResult;
+import de.schliweb.makeacopy.ml.corners.LiveDetections;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
 import de.schliweb.makeacopy.ui.camera.LiveFrameMapper;
 import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.image.ImageOps;
+import de.schliweb.makeacopy.utils.image.raster.Nv21;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -77,6 +80,7 @@ final class LiveCornerAnalyzer {
   // Analyzer-thread state only.
   @Nullable private CornerDetector liveDetector;
   private long lastAnalysisTs;
+  private long lastConversionMs; // of the last frame, to foresee when detection would be asked for
   private int consecutiveValidFrames;
   private int consecutiveInvalidFrames;
   @Nullable private PointF[] lastFilteredCorners;
@@ -153,12 +157,34 @@ final class LiveCornerAnalyzer {
       if (now - lastAnalysisTs < LiveFrameMapper.LIVE_ANALYSIS_INTERVAL_MS) return;
       lastAnalysisTs = now;
 
-      bmp = LiveFrameMapper.yuvToBitmapUprightSmall(image, ImageOps.DETECTION_MAX_EDGE);
-      if (bmp == null) return;
-      final int bmpW = bmp.getWidth();
-      final int bmpH = bmp.getHeight();
+      // Between two inferences the detector repeats its result: no need to convert the frame
+      DetectionResult result =
+          liveDetector != null ? LiveDetections.fresh(liveDetector, lastConversionMs) : null;
+      final int bmpW;
+      final int bmpH;
+      if (result != null) {
+        int[] size =
+            Nv21.uprightSize(
+                image.getWidth(),
+                image.getHeight(),
+                image.getImageInfo().getRotationDegrees(),
+                ImageOps.DETECTION_MAX_EDGE);
+        bmpW = size[0];
+        bmpH = size[1];
+      } else {
+        long start = SystemClock.uptimeMillis();
+        bmp = LiveFrameMapper.yuvToBitmapUprightSmall(image, ImageOps.DETECTION_MAX_EDGE);
+        if (bmp == null) return;
+        lastConversionMs = SystemClock.uptimeMillis() - start;
+        bmpW = bmp.getWidth();
+        bmpH = bmp.getHeight();
+        result = detectLiveCorners(bmp);
+      }
 
-      Point[] pts = detectLiveCorners(bmp);
+      Point[] pts =
+          result != null && result.success
+              ? TrapezoidSelectionView.pointsFromDetectionResult(result)
+              : null;
       RectF crop =
           LiveFrameMapper.computeUprightCropRect(image, ImageOps.DETECTION_MAX_EDGE, bmpW, bmpH);
       PointF[] viewPts =
@@ -184,15 +210,13 @@ final class LiveCornerAnalyzer {
   }
 
   @Nullable
-  private Point[] detectLiveCorners(Bitmap bmp) {
+  private DetectionResult detectLiveCorners(Bitmap bmp) {
     CornerDetector detector = liveDetector;
     if (detector == null) {
       detector = CornerDetectorFactory.forLive(appCtx, docQuadRunner);
       liveDetector = detector;
     }
-    DetectionResult r = detector.detect(bmp, appCtx);
-    if (r == null || !r.success) return null;
-    return TrapezoidSelectionView.pointsFromDetectionResult(r);
+    return detector.detect(bmp, appCtx);
   }
 
   private static PointF[] copy(PointF[] src) {

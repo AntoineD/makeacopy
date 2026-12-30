@@ -28,14 +28,12 @@ public final class BatchScanStateMachine {
   /** What the caller has to do after a command. */
   public enum Action {
     NONE,
-    /** Capture a page and process it. */
+    /**
+     * Capture a page and process it; what it is for depends on the command (scan, suite, refais).
+     */
     CAPTURE,
-    /** Capture a page and append it to the open document (as {@link #CAPTURE} without one). */
-    APPEND,
     /** Delete the last page. */
     UNDO,
-    /** Capture a new page; the caller decides what it means (see {@code BatchDocumentStack}). */
-    REDO,
     PAUSE,
     RESUME,
     EXIT
@@ -89,14 +87,10 @@ public final class BatchScanStateMachine {
       default:
         switch (command) {
           case SCAN:
-            state = State.CAPTURING;
-            return Action.CAPTURE;
           case SUITE:
-            state = State.CAPTURING;
-            return Action.APPEND;
           case REFAIS:
             state = State.CAPTURING;
-            return Action.REDO;
+            return Action.CAPTURE;
           case ANNULE:
             return Action.UNDO;
           case PAUSE:

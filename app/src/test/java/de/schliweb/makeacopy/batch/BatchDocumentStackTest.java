@@ -159,7 +159,7 @@ public class BatchDocumentStackTest {
     Undo<String, String> u = stack.undo();
     assertEquals(UndoKind.REMOVED, u.kind());
     assertEquals("b", u.removed());
-    assertNull(u.reopened());
+    assertNull(u.reopenedHandle());
     assertEquals(1, stack.currentPageCount());
     assertEquals(Kind.APPEND, stack.plan(Request.SUITE));
   }
@@ -174,7 +174,6 @@ public class BatchDocumentStackTest {
     Undo<String, String> u = stack.undo();
     assertEquals(UndoKind.REMOVED, u.kind());
     assertEquals("c", u.removed());
-    assertSame(closed, u.reopened());
     assertEquals("exported-ab", u.reopenedHandle());
     assertNull(closed.handle());
     assertEquals(Kind.APPEND, stack.plan(Request.SUITE));
@@ -201,7 +200,7 @@ public class BatchDocumentStackTest {
     save(Request.SCAN, "a");
     Undo<String, String> u = stack.undo();
     assertEquals("a", u.removed());
-    assertNull(u.reopened());
+    assertNull(u.reopenedHandle());
     assertEquals(new Counts(0, 0, 0), stack.snapshot());
     assertEquals(UndoKind.NOTHING, stack.undo().kind());
   }
@@ -363,7 +362,6 @@ public class BatchDocumentStackTest {
     Commit<String, String> c2 = save(Request.SCAN, "b");
     assertEquals(List.of(c2.closed()), stack.pendingExports());
     Undo<String, String> u = stack.undo();
-    assertSame(c2.closed(), u.reopened());
     assertTrue(stack.pendingExports().isEmpty());
     // closed again by the next document: pending again
     Commit<String, String> c3 = save(Request.SCAN, "c");

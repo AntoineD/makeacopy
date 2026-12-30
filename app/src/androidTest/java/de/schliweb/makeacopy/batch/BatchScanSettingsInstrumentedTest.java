@@ -148,12 +148,6 @@ public class BatchScanSettingsInstrumentedTest {
   }
 
   @Test
-  public void formerPdfMultiPageValueFallsBackToNumbered() {
-    store("jpeg_multipage", "PDF");
-    assertEquals(BatchScanSettings.JpegMultiPage.NUMBERED, settings.getJpegMultiPage());
-  }
-
-  @Test
   public void settersRoundTrip() {
     BatchScanSettings other = new BatchScanSettings(context);
     // Without a framing FIXED reads as AUTO

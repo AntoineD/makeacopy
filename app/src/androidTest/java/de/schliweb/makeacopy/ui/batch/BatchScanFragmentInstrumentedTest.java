@@ -33,7 +33,6 @@ import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -43,8 +42,6 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
-import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
 import android.view.View;
 import android.view.inspector.WindowInspector;
 import android.widget.ImageView;
@@ -69,15 +66,13 @@ import de.schliweb.makeacopy.batch.BatchDocumentStack;
 import de.schliweb.makeacopy.batch.BatchExecutor;
 import de.schliweb.makeacopy.batch.BatchExportJournal;
 import de.schliweb.makeacopy.batch.BatchScanSettings;
-import de.schliweb.makeacopy.batch.CaptureStoreTestAccess;
+import de.schliweb.makeacopy.batch.BatchTestEnv;
 import de.schliweb.makeacopy.batch.FakeInboxDocumentsProvider;
-import de.schliweb.makeacopy.batch.PrefsSnapshot;
 import de.schliweb.makeacopy.data.CompletedScansRegistry;
 import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.AppDatabase;
 import de.schliweb.makeacopy.data.library.ScanEntity;
 import de.schliweb.makeacopy.data.library.ScansRepository;
-import de.schliweb.makeacopy.settings.SettingsCatalog;
 import de.schliweb.makeacopy.ui.camera.SavedCameraZoom;
 import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
@@ -125,9 +120,8 @@ public class BatchScanFragmentInstrumentedTest {
       GrantPermissionRule.grant(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
 
   private Context context;
-  private PrefsSnapshot prefs;
+  private BatchTestEnv env;
   private BatchScanSettings settings;
-  private Set<String> formerScanIds;
   private Set<String> formerLibraryIds;
   private File batchDir;
   private File batchAside;
@@ -153,23 +147,9 @@ public class BatchScanFragmentInstrumentedTest {
 
     drainExecutor();
     isolateBatchDir();
-    prefs =
-        PrefsSnapshot.takeAndClear(
-            context,
-            SettingsCatalog.PREFS_VOICE_BATCH,
-            SettingsCatalog.PREFS_CROP,
-            ExportPrefsHelper.PREFS_LOCATIONS,
-            "export_options");
-    formerScanIds = scanIds();
+    env = new BatchTestEnv(context);
     formerLibraryIds = libraryIds();
-    control(FakeInboxDocumentsProvider.RESET, null);
-    control(FakeInboxDocumentsProvider.GRANT, context.getPackageName());
-    useInbox();
-    context
-        .getSharedPreferences("export_options", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean("skip_ocr", true)
-        .commit();
+    env.useFakeInbox();
     settings = new BatchScanSettings(context);
   }
 
@@ -177,20 +157,19 @@ public class BatchScanFragmentInstrumentedTest {
   public void tearDown() throws Exception {
     if (batchDir == null) return; // setUp stopped before changing anything
     try {
-      closeScreen();
-      for (String id : scanIds()) {
-        if (!formerScanIds.contains(id)) RegistryCleaner.removeEntryAndFiles(context, id);
+      try {
+        closeScreen();
+      } finally {
+        if (env != null) {
+          Set<String> added = libraryIds();
+          added.removeAll(formerLibraryIds);
+          if (repository != null) {
+            for (String id : added) repository.deleteScan(context, id);
+          }
+          env.tearDown(added);
+        }
       }
-      for (String id : libraryIds()) {
-        if (formerLibraryIds.contains(id)) continue;
-        if (repository != null) repository.deleteScan(context, id);
-        // the library's OCR text is in scans/<id>/
-        RegistryCleaner.removeEntryAndFiles(context, id);
-        new File(context.getFilesDir(), "scans_covers/" + id + ".jpg").delete();
-      }
-      control(FakeInboxDocumentsProvider.RESET, null);
     } finally {
-      if (prefs != null) prefs.restore();
       restoreBatchDir();
     }
   }
@@ -209,7 +188,7 @@ public class BatchScanFragmentInstrumentedTest {
     assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
     assertNoCaptureFile();
 
-    useInbox();
+    env.useInbox();
     pauseAndResume();
 
     assertEquals("", text(R.id.batch_last));
@@ -333,7 +312,7 @@ public class BatchScanFragmentInstrumentedTest {
     launch();
 
     eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_recovered, 1)));
-    assertOnePdf(1);
+    assertPdfs(1);
     assertTrue(journal().isEmpty());
     assertFalse(photo.exists());
   }
@@ -341,21 +320,21 @@ public class BatchScanFragmentInstrumentedTest {
   @Test
   public void failedRecoveryExportIsRetriedAtTheNextStart() throws Exception {
     leftover(syntheticJpeg());
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "1");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "1");
     launch();
 
     eventually(
         () -> assertContains(text(R.id.batch_last), str(R.string.batch_recovery_failed, 1)));
     assertEquals(1, journal().size());
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
 
     closeScreen();
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
     launch();
 
     eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_recovered, 1)));
     closeScreen(); // whatever leaving exports is there too
-    assertOnePdf(1);
+    assertPdfs(1);
     assertTrue(journal().isEmpty());
   }
 
@@ -369,7 +348,7 @@ public class BatchScanFragmentInstrumentedTest {
             assertContains(
                 text(R.id.batch_last), str(R.string.batch_recovery_captures_waiting, 1)));
     assertTrue(photo.exists());
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
   }
 
   // ---- with the camera ----
@@ -395,14 +374,14 @@ public class BatchScanFragmentInstrumentedTest {
 
     awaitPages(1);
     assertContains(text(R.id.batch_last), str(R.string.batch_page_saved, 1));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertEquals(1, journal().size());
     assertEquals(1, journal().get(0).size());
 
     press(R.id.batch_button_done);
 
     awaitHome();
-    assertOnePdf(1);
+    assertPdfs(1);
     assertTrue(journal().isEmpty());
     assertNoCaptureFile();
     Set<String> added = libraryIds();
@@ -424,19 +403,19 @@ public class BatchScanFragmentInstrumentedTest {
     awaitPages(3);
 
     assertContains(text(R.id.batch_pages), str(R.string.batch_document_page, 2, 1));
-    assertOnePdf(2);
+    assertPdfs(2);
 
     command(VoiceCommand.ANNULE);
 
     awaitPages(2);
     assertContains(text(R.id.batch_last), str(R.string.batch_last_undone));
     assertContains(text(R.id.batch_pages), str(R.string.batch_document_page, 1, 2));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
 
     command(VoiceCommand.TERMINE);
 
     awaitHome();
-    assertOnePdf(2);
+    assertPdfs(2);
   }
 
   @Test
@@ -523,7 +502,7 @@ public class BatchScanFragmentInstrumentedTest {
     assertTrue(isViewEnabled(R.id.batch_button_scan));
     assertTrue(isViewEnabled(R.id.batch_button_next_page));
     drainExecutor();
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertTrue(journal().isEmpty());
 
     assertTrue(captures.delete());
@@ -562,7 +541,7 @@ public class BatchScanFragmentInstrumentedTest {
     awaitCamera();
     command(VoiceCommand.SCAN);
     awaitPages(1);
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "1");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "1");
 
     command(VoiceCommand.SCAN);
 
@@ -570,10 +549,10 @@ public class BatchScanFragmentInstrumentedTest {
     // Without the reason
     assertContains(text(R.id.batch_last), str(R.string.batch_export_failed, ""));
     assertContains(text(R.id.batch_last), str(R.string.batch_page_saved, 1));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertEquals(2, journal().size());
 
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
     command(VoiceCommand.TERMINE);
 
     awaitHome();
@@ -650,7 +629,7 @@ public class BatchScanFragmentInstrumentedTest {
     awaitHome();
     assertEquals(0, openedEditors.get());
     assertNull(settings.getFixedCorners());
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertEquals(formerFiles, framingCaptureFiles());
   }
 
@@ -677,7 +656,7 @@ public class BatchScanFragmentInstrumentedTest {
       assertTrue(photo.exists());
       assertTrue(journal().isEmpty());
       closeScreen();
-      assertTrue(inbox().isEmpty());
+      assertTrue(env.inbox().isEmpty());
     } finally {
       // Readable again before anything processes it
       if (taken != null) Files.write(photo.toPath(), taken);
@@ -687,7 +666,7 @@ public class BatchScanFragmentInstrumentedTest {
 
     eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_recovered, 1)));
     closeScreen();
-    assertOnePdf(1);
+    assertPdfs(1);
     assertNoCaptureFile();
   }
 
@@ -711,7 +690,7 @@ public class BatchScanFragmentInstrumentedTest {
     assertNoCaptureFile();
     command(VoiceCommand.TERMINE);
     awaitHome();
-    assertOnePdf(1);
+    assertPdfs(1);
   }
 
   /** The screen goes before the shot or after it: in neither case may a taken photo be lost. */
@@ -735,14 +714,14 @@ public class BatchScanFragmentInstrumentedTest {
             assertTrue(
                 "capture over", captureFiles().length == 0 || store.leftovers().size() == 1));
     if (captureFiles().length == 0) {
-      assertTrue(inbox().isEmpty());
+      assertTrue(env.inbox().isEmpty());
       return;
     }
     closeScreen();
     launch();
     eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_recovered, 1)));
     closeScreen();
-    assertOnePdf(1);
+    assertPdfs(1);
   }
 
   @Test
@@ -757,11 +736,11 @@ public class BatchScanFragmentInstrumentedTest {
     command(VoiceCommand.TERMINE);
 
     drainExecutor();
-    assertOnePdf(1);
+    assertPdfs(1);
     assertEquals(0, destroyedScreens.get());
     scenario.moveToState(Lifecycle.State.RESUMED);
     awaitHome();
-    assertOnePdf(1);
+    assertPdfs(1);
     assertTrue(journal().isEmpty());
   }
 
@@ -902,7 +881,7 @@ public class BatchScanFragmentInstrumentedTest {
     assertContains(status.get(), str(R.string.batch_status_exit_after_capture));
 
     awaitHome();
-    assertOnePdf(1);
+    assertPdfs(1);
     assertTrue(journal().isEmpty());
   }
 
@@ -1044,14 +1023,6 @@ public class BatchScanFragmentInstrumentedTest {
     Files.deleteIfExists(file.toPath());
   }
 
-  private Set<String> scanIds() {
-    Set<String> ids = new HashSet<>();
-    CompletedScansRegistry.get(context)
-        .listAllOrderedByDateDesc()
-        .forEach(s -> ids.add(s.id()));
-    return ids;
-  }
-
   private Set<String> libraryIds() {
     Set<String> ids = new HashSet<>();
     for (ScanEntity e : AppDatabase.getInstance(context).scansDao().getAll()) ids.add(e.id);
@@ -1063,8 +1034,7 @@ public class BatchScanFragmentInstrumentedTest {
   }
 
   private void assertNoCaptureFile() {
-    String[] names = new File(batchDir, "captures").list((d, name) -> name.endsWith(".jpg"));
-    assertEquals("captures", 0, names == null ? 0 : names.length);
+    assertEquals("captures", 0, captureFiles().length);
   }
 
   /** Puts a file where the captures' directory goes, so that no capture can be created. */
@@ -1099,7 +1069,7 @@ public class BatchScanFragmentInstrumentedTest {
     BatchCaptureStore store = BatchCaptureStore.forFilesDir(context.getFilesDir());
     File photo = store.create(BatchDocumentStack.Request.SCAN, settings.currentCropSpec());
     Files.write(photo.toPath(), content);
-    CaptureStoreTestAccess.forgetLive(photo);
+    store.keepForRetry(photo); // no longer live, as after a process death
     return photo;
   }
 
@@ -1124,40 +1094,9 @@ public class BatchScanFragmentInstrumentedTest {
 
   // ---- inbox ----
 
-  private void useInbox() {
-    ExportPrefsHelper.setInboxUri(context, FakeInboxDocumentsProvider.treeUri().toString());
-  }
-
-  private void control(String method, String arg) {
-    context
-        .getContentResolver()
-        .call(FakeInboxDocumentsProvider.AUTHORITY, method, arg, null);
-  }
-
-  private List<Uri> inbox() {
-    Uri tree = FakeInboxDocumentsProvider.treeUri();
-    Uri children =
-        DocumentsContract.buildChildDocumentsUriUsingTree(tree, FakeInboxDocumentsProvider.ROOT_ID);
-    List<Uri> files = new ArrayList<>();
-    try (Cursor c =
-        context
-            .getContentResolver()
-            .query(children, new String[] {Document.COLUMN_DOCUMENT_ID}, null, null, null)) {
-      while (c.moveToNext()) {
-        files.add(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)));
-      }
-    }
-    return files;
-  }
-
-  /** The inbox holds exactly one PDF, of the given number of pages. */
-  private void assertOnePdf(int pages) throws IOException {
-    assertPdfs(pages);
-  }
-
   /** The inbox holds exactly these PDFs, given by their numbers of pages in any order. */
   private void assertPdfs(int... pages) throws IOException {
-    List<Uri> files = inbox();
+    List<Uri> files = new ArrayList<>(env.inbox().values());
     assertEquals("inbox " + files, pages.length, files.size());
     int[] found = new int[files.size()];
     for (int i = 0; i < found.length; i++) {

@@ -120,7 +120,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
   private static final String TAG = "CameraFragment";
   // Also read by SavedExposure (voice batch mode)
   static final String PREF_EXPOSURE_INDEX = "exposure_compensation_index";
-  private static final String PREF_CAMERA_ZOOM_RATIO = "camera_zoom_ratio";
+  static final String PREF_CAMERA_ZOOM_RATIO = "camera_zoom_ratio";
   private static final String PREF_MANUAL_FOCUS_PROGRESS = "manual_focus_progress";
   private static final String PREF_MANUAL_FOCUS_POSITION = "manual_focus_position";
   private static final int FOCUS_SLIDER_MIN = 1;
@@ -2084,8 +2084,7 @@ public class CameraFragment extends Fragment implements SensorEventListener {
    * telephoto lens closer than its minimum focus distance), so waiting more only delays the shot.
    * The previous 2 s window made every manual-focus capture take two extra seconds.
    */
-  // Also used by BatchScanFragment (voice batch mode)
-  public static final long PRE_CAPTURE_AF_TIMEOUT_MS = 1000L;
+  static final long PRE_CAPTURE_AF_TIMEOUT_MS = 1000L;
 
   /**
    * Builds the pre-capture 3A action. With manual focus active the AF flag is left out: the lens

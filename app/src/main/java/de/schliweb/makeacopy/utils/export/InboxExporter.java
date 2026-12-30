@@ -97,7 +97,7 @@ public final class InboxExporter {
       @NonNull DocumentFile directory,
       @NonNull String baseName,
       @NonNull String extension) {
-    return uniqueFileName(existingNames(context, directory), baseName, extension);
+    return uniqueFileName(existingNamesOrEmpty(context, directory), baseName, extension);
   }
 
   /**
@@ -122,39 +122,47 @@ public final class InboxExporter {
     return baseName + "_" + System.currentTimeMillis() + extension;
   }
 
-  /**
-   * The display names of the directory's children, in one query. Empty when the folder cannot be
-   * listed: that alone must not fail an export, the provider resolves name clashes itself.
-   */
+  /** The display names of the directory's children, in one query. */
   @NonNull
   private static Set<String> existingNames(
       @NonNull Context context, @NonNull DocumentFile directory) {
     Set<String> names = new HashSet<>();
-    try {
-      Uri dirUri = directory.getUri();
-      Uri children =
-          DocumentsContract.buildChildDocumentsUriUsingTree(
-              dirUri, DocumentsContract.getDocumentId(dirUri));
-      try (Cursor c =
-          context
-              .getContentResolver()
-              .query(
-                  children,
-                  new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                  null,
-                  null,
-                  null)) {
-        if (c != null) {
-          while (c.moveToNext()) {
-            String name = c.getString(0);
-            if (name != null) names.add(name);
-          }
+    Uri dirUri = directory.getUri();
+    Uri children =
+        DocumentsContract.buildChildDocumentsUriUsingTree(
+            dirUri, DocumentsContract.getDocumentId(dirUri));
+    try (Cursor c =
+        context
+            .getContentResolver()
+            .query(
+                children,
+                new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null,
+                null,
+                null)) {
+      if (c != null) {
+        while (c.moveToNext()) {
+          String name = c.getString(0);
+          if (name != null) names.add(name);
         }
       }
-    } catch (RuntimeException e) {
-      Log.w(TAG, "Cannot list inbox directory", e);
     }
     return names;
+  }
+
+  /**
+   * As {@link #existingNames}, but empty when the folder cannot be listed: that alone must not fail
+   * an export, the provider resolves name clashes itself.
+   */
+  @NonNull
+  private static Set<String> existingNamesOrEmpty(
+      @NonNull Context context, @NonNull DocumentFile directory) {
+    try {
+      return existingNames(context, directory);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Cannot list inbox directory", e);
+      return new HashSet<>();
+    }
   }
 
   /**
@@ -178,23 +186,18 @@ public final class InboxExporter {
   }
 
   /**
-   * Like {@link #chooseSeriesBase(Set, String, String)} against the current content of the inbox
-   * directory (listed once). On any failure the plain {@code base} is returned.
+   * The names in the inbox directory, to choose the names of several files with one listing. Empty
+   * when it cannot be listed.
    */
   @NonNull
-  public static String chooseSeriesBaseInInbox(
-      @NonNull Context context,
-      @NonNull Uri treeUri,
-      @NonNull String base,
-      @NonNull String extension) {
+  public static Set<String> listInbox(@NonNull Context context, @NonNull Uri treeUri) {
     try {
       DocumentFile dir = DocumentFile.fromTreeUri(context, treeUri);
-      if (dir == null) return base;
-      return chooseSeriesBase(existingNames(context, dir), base, extension);
+      if (dir != null) return existingNamesOrEmpty(context, dir);
     } catch (Exception e) {
       Log.w(TAG, "Cannot list inbox directory", e);
-      return base;
     }
+    return new HashSet<>();
   }
 
   /**
@@ -233,13 +236,31 @@ public final class InboxExporter {
       @NonNull String mimeType,
       @NonNull String baseName,
       @NonNull String extension) {
+    return createFileInInbox(context, treeUri, mimeType, baseName, extension, null);
+  }
+
+  /**
+   * As {@link #createFileInInbox(Context, Uri, String, String, String)}, with the unique name
+   * chosen against {@code taken} (see {@link #listInbox}); {@code null} lists the directory now.
+   */
+  @Nullable
+  public static Uri createFileInInbox(
+      @NonNull Context context,
+      @NonNull Uri treeUri,
+      @NonNull String mimeType,
+      @NonNull String baseName,
+      @NonNull String extension,
+      @Nullable Set<String> taken) {
     try {
       DocumentFile dir = DocumentFile.fromTreeUri(context, treeUri);
       if (dir == null || !dir.exists() || !dir.canWrite()) {
         Log.w(TAG, "Inbox directory not accessible");
         return null;
       }
-      String fileName = resolveUniqueFileName(context, dir, baseName, extension);
+      String fileName =
+          taken == null
+              ? resolveUniqueFileName(context, dir, baseName, extension)
+              : uniqueFileName(taken, baseName, extension);
       DocumentFile newFile = dir.createFile(mimeType, fileName);
       if (newFile == null) {
         Log.w(TAG, "Failed to create file in inbox");

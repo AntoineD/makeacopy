@@ -790,7 +790,7 @@ public class OCRFragment extends Fragment {
    *
    * @return the attempt to use, or {@code null} if there is none
    */
-  private static OcrRecognitionPipeline.Attempt preferZeroRotationForVerticalText(
+  public static OcrRecognitionPipeline.Attempt preferZeroRotationForVerticalText(
       OcrRecognitionPipeline.Outcome outcome) {
     OcrRecognitionPipeline.Attempt best = outcome.best();
     OcrRecognitionPipeline.Attempt zero = outcome.zero();

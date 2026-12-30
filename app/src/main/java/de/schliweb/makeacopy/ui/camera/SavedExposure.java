@@ -16,6 +16,7 @@ import android.util.Rational;
 import androidx.annotation.NonNull;
 import androidx.camera.core.Camera;
 import androidx.camera.core.ExposureState;
+import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.options.OptionsDialogFragment;
 
 /**
@@ -24,8 +25,6 @@ import de.schliweb.makeacopy.ui.options.OptionsDialogFragment;
  * applyExposureCompensation}); changes there must be mirrored here. It never writes the preference.
  */
 public final class SavedExposure {
-
-  private static final String PREFS = "export_options";
 
   private SavedExposure() {}
 
@@ -36,7 +35,7 @@ public final class SavedExposure {
   public static void apply(@NonNull Context ctx, @NonNull Camera camera) {
     ExposureState state = camera.getCameraInfo().getExposureState();
     if (!state.isExposureCompensationSupported()) return;
-    SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    SharedPreferences prefs = ExportPrefsHelper.getPrefs(ctx);
     int index =
         prefs.getBoolean(OptionsDialogFragment.BUNDLE_EXPOSURE_COMPENSATION, false)
             ? prefs.getInt(CameraFragment.PREF_EXPOSURE_INDEX, 0)

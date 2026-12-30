@@ -15,6 +15,7 @@ import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ZoomState;
 import androidx.camera.lifecycle.ProcessCameraProvider;
+import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import java.text.DecimalFormat;
 
 /**
@@ -25,9 +26,6 @@ import java.text.DecimalFormat;
  * {@link #selector} first, then {@link #apply}.
  */
 public final class SavedCameraZoom {
-
-  private static final String PREFS = "export_options";
-  private static final String PREF_CAMERA_ZOOM_RATIO = "camera_zoom_ratio";
 
   private final float requested;
 
@@ -41,8 +39,8 @@ public final class SavedCameraZoom {
   @NonNull
   public static SavedCameraZoom read(@NonNull Context ctx) {
     return new SavedCameraZoom(
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getFloat(PREF_CAMERA_ZOOM_RATIO, CameraZoomOptions.DEFAULT_ZOOM_RATIO));
+        ExportPrefsHelper.getPrefs(ctx)
+            .getFloat(CameraFragment.PREF_CAMERA_ZOOM_RATIO, CameraZoomOptions.DEFAULT_ZOOM_RATIO));
   }
 
   /** The default back camera, or the dedicated lens for the saved ratio. */

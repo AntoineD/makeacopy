@@ -30,6 +30,7 @@ import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.ExportTxtHelper;
 import de.schliweb.makeacopy.ui.export.ScanLibraryIndexer;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
+import de.schliweb.makeacopy.ui.ocr.OCRFragment;
 import de.schliweb.makeacopy.utils.export.InboxExporter;
 import de.schliweb.makeacopy.utils.export.PageFormat;
 import de.schliweb.makeacopy.utils.export.PdfCreator;
@@ -47,8 +48,8 @@ import de.schliweb.makeacopy.utils.ocr.MultiColumnOcrPrefs;
 import de.schliweb.makeacopy.utils.ocr.OCRHelper;
 import de.schliweb.makeacopy.utils.ocr.OCRPostProcessor;
 import de.schliweb.makeacopy.utils.ocr.OcrRecognitionPipeline;
+import de.schliweb.makeacopy.utils.ocr.PageOcrFiles;
 import de.schliweb.makeacopy.utils.ocr.RecognizedWord;
-import de.schliweb.makeacopy.utils.ocr.VerticalTextLayoutPolicy;
 import de.schliweb.makeacopy.utils.ocr.WordsJson;
 import java.io.File;
 import java.io.IOException;
@@ -59,6 +60,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -226,7 +228,6 @@ public final class BatchScanPipeline {
     String source = "-";
     int w, h;
     boolean ocrOn;
-    boolean jpeg;
 
     String format(String prefix) {
       return prefix
@@ -256,9 +257,7 @@ public final class BatchScanPipeline {
           + "x"
           + h
           + " ocr="
-          + (ocrOn ? "on" : "off")
-          + " format="
-          + (jpeg ? "JPEG" : "PDF");
+          + (ocrOn ? "on" : "off");
     }
   }
 
@@ -341,23 +340,17 @@ public final class BatchScanPipeline {
       tm.w = w;
       tm.h = h;
       tm.ocrOn = !ExportPrefsHelper.isSkipOcr(app);
-      tm.jpeg = ExportPrefsHelper.isExportAsJpeg(app);
       float scale = ImageOps.detectionScale(w, h);
       final boolean fixedMode = crop.mode() == BatchScanSettings.CropMode.FIXED;
-      final double[][] normalized = crop.fixedCorners();
-      final Point[] fixedCorners =
-          fixedMode && normalized != null ? BatchScanSettings.denormalize(normalized, w, h) : null;
       tm.mode = fixedMode ? "FIXED" : "AUTO";
       boolean needDetection = !fixedMode;
       // One downscaled copy per page, shared by detection and preview.
       if (scale < 1f && (needDetection || listener != null)) {
         t = SystemClock.elapsedRealtime();
-        prescaled =
-            Bitmap.createScaledBitmap(source, Math.round(w * scale), Math.round(h * scale), true);
+        prescaled = BatchCornerDetector.prescale(source, scale);
         tm.prescale = SystemClock.elapsedRealtime() - t;
       }
-      ResolvedCorners resolved =
-          resolveCorners(source, prescaled, scale, fixedMode, fixedCorners, tm.det);
+      ResolvedCorners resolved = resolveCorners(source, prescaled, scale, crop, tm.det);
       tm.source = resolved.source().name();
       if (listener != null) {
         Bitmap preview = prescaled;
@@ -380,7 +373,7 @@ public final class BatchScanPipeline {
         t = SystemClock.elapsedRealtime();
         try {
           OcrRecognitionPipeline.Attempt best =
-              preferZeroRotationForVerticalText(
+              OCRFragment.preferZeroRotationForVerticalText(
                   OcrRecognitionPipeline.recognizeBestRotation(
                       ocrHelper(), warped, OcrBackgroundJobs.readJobPrefs(app), () -> false));
           if (best != null && OcrRecognitionPipeline.hasContent(best.result())) {
@@ -410,7 +403,7 @@ public final class BatchScanPipeline {
 
       scanId = BatchCaptureStore.pageId(captureFile);
       // What a killed attempt left under this id would hide a failed save, or keep its OCR files
-      if (new File(app.getFilesDir(), "scans/" + scanId).exists()
+      if (PageOcrFiles.dir(app, scanId).exists()
           || CompletedScansRegistry.get(app).findById(scanId) != null) {
         RegistryCleaner.removeEntryAndFiles(app, scanId);
       }
@@ -546,15 +539,15 @@ public final class BatchScanPipeline {
       Bitmap source,
       @Nullable Bitmap prescaled,
       float scale,
-      boolean fixedMode,
-      @Nullable Point[] fixed,
+      BatchScanSettings.CropSpec crop,
       BatchCornerDetector.Timings det)
       throws PipelineException {
     final int w = source.getWidth();
     final int h = source.getHeight();
-    if (fixedMode) {
+    if (crop.mode() == BatchScanSettings.CropMode.FIXED) {
+      double[][] fixed = crop.fixedCorners();
       if (fixed == null) throw new PipelineException("no fixed framing stored", Reason.NO_FRAMING);
-      return new ResolvedCorners(fixed, CornersSource.FIXED);
+      return new ResolvedCorners(BatchScanSettings.denormalize(fixed, w, h), CornersSource.FIXED);
     }
     Point[] detected = detector.detect(source, prescaled != null ? prescaled : source, scale, det);
     if (detected != null) {
@@ -612,21 +605,6 @@ public final class BatchScanPipeline {
     }
   }
 
-  /** Mirrors {@code OCRFragment#preferZeroRotationForVerticalText}; keep in sync. */
-  @Nullable
-  private static OcrRecognitionPipeline.Attempt preferZeroRotationForVerticalText(
-      OcrRecognitionPipeline.Outcome outcome) {
-    OcrRecognitionPipeline.Attempt best = outcome.best();
-    OcrRecognitionPipeline.Attempt zero = outcome.zero();
-    if (best == null || zero == null) return best;
-    return VerticalTextLayoutPolicy.shouldPreferZeroRotation(
-            best.extraRotation(),
-            OcrRecognitionPipeline.hasContent(zero.result()),
-            zero.result().words)
-        ? zero
-        : best;
-  }
-
   private OCRHelper ocrHelper() {
     if (ocrHelper == null) {
       ocrHelper = new OCRHelper(app);
@@ -651,10 +629,11 @@ public final class BatchScanPipeline {
     return InboxExporter.buildInboxBaseName(ExportPrefsHelper.getInboxFilenameTemplate(app));
   }
 
-  private Uri createInboxFile(String mime, String baseName, String extension)
+  private Uri createInboxFile(
+      String mime, String baseName, String extension, @Nullable Set<String> taken)
       throws PipelineException {
     Uri target =
-        InboxExporter.createFileInInbox(app, requireInboxTree(), mime, baseName, extension);
+        InboxExporter.createFileInInbox(app, requireInboxTree(), mime, baseName, extension, taken);
     if (target == null) throw new PipelineException("cannot create inbox file", Reason.OTHER);
     return target;
   }
@@ -672,8 +651,11 @@ public final class BatchScanPipeline {
     /** Base name of a numbered series; {@code null} for a single exported file. */
     private String seriesBase;
 
+    /** The inbox listed once for a series; {@code null}: listed for each file. */
+    private Set<String> inboxNames;
+
     Uri createFile(String mime, String baseName, String extension) throws PipelineException {
-      Uri uri = createInboxFile(mime, baseName, extension);
+      Uri uri = createInboxFile(mime, baseName, extension, inboxNames);
       uris.add(uri);
       return uri;
     }
@@ -785,7 +767,7 @@ public final class BatchScanPipeline {
     final int n = pages.size();
     JpegExportOptions options = jpegOptions();
     Uri target = export.createFile("application/zip", newBaseName(), ".zip");
-    OutputStream os = app.getContentResolver().openOutputStream(target, "w");
+    OutputStream os = FileUtils.openOutputStreamTruncating(app.getContentResolver(), target);
     if (os == null) throw new PipelineException("cannot open ZIP output", Reason.OTHER);
     try (ZipOutputStream zos = new ZipOutputStream(os)) {
       int idx = 1;
@@ -810,8 +792,8 @@ public final class BatchScanPipeline {
 
   /** Several pages as one JPEG per page: {@code <base>_001.jpg}, {@code <base>_002.jpg}… */
   private void exportNumberedJpegs(List<Page> pages, ExportBuilder export) throws Exception {
-    final String base =
-        InboxExporter.chooseSeriesBaseInInbox(app, requireInboxTree(), newBaseName(), ".jpg");
+    export.inboxNames = InboxExporter.listInbox(app, requireInboxTree());
+    final String base = InboxExporter.chooseSeriesBase(export.inboxNames, newBaseName(), ".jpg");
     final JpegExportOptions options = jpegOptions();
     export.seriesBase = base;
     int idx = 1;

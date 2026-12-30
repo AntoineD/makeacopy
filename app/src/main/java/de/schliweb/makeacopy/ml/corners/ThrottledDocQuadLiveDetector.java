@@ -145,6 +145,17 @@ final class ThrottledDocQuadLiveDetector implements CornerDetector {
   }
 
   /**
+   * What {@link #detect} would return without an inference if called {@code aheadMs} from now:
+   * {@code null} if it would run one.
+   */
+  DetectionResult freshResult(long aheadMs) {
+    DetectionResult cached = lastResult;
+    return cached != null && (timeSource.nowMs() + aheadMs - lastRunMs) < MIN_INTERVAL_MS
+        ? cached
+        : null;
+  }
+
+  /**
    * {@code raw}, or a failure when DocQuad reports a confidence below {@link #MIN_LIVE_CONFIDENCE}.
    */
   @VisibleForTesting

@@ -160,11 +160,6 @@ public final class BatchCaptureStore {
    * processes it like a leftover. Only for a capture whose photo is completely written.
    */
   public void keepForRetry(@NonNull File photo) {
-    forgetLive(photo);
-  }
-
-  /** Forgets that this process created the capture, as a process death does. */
-  static void forgetLive(@NonNull File photo) {
     LIVE.remove(photo.getAbsolutePath());
   }
 
@@ -253,6 +248,7 @@ public final class BatchCaptureStore {
       boolean definitive = false;
       if (e.attempts() < MAX_ATTEMPTS) {
         e = markAttempt(e);
+        entries.set(i, e); // a capture left waiting keeps its counted attempt
         double[][] seed = !detected && e.fallback() != null ? e.fallback() : corners;
         try {
           Result r = process.apply(e, seed);
@@ -267,7 +263,7 @@ public final class BatchCaptureStore {
           Log.w(TAG, "leftover capture failed", ex);
         }
         if (id == null && !definitive && e.attempts() < MAX_ATTEMPTS) {
-          return stop(result, lost, entries.subList(i, entries.size()), e, corners);
+          return stop(result, lost, entries.subList(i, entries.size()), corners);
         }
       }
       String replaced = null;
@@ -283,7 +279,7 @@ public final class BatchCaptureStore {
       }
       // Without the journal the page would be unknown once its photo is gone
       if (!save.test(next, stack.appendTargetLastPage())) {
-        return stop(result, lost, entries.subList(i, entries.size()), e, corners);
+        return stop(result, lost, entries.subList(i, entries.size()), corners);
       }
       result = next;
       if (id == null) lost++;
@@ -294,14 +290,9 @@ public final class BatchCaptureStore {
     return new Replay(result, lost, 0);
   }
 
-  /** Ends a replay early: {@code waiting}, headed by {@code first}, stays for a later start. */
+  /** Ends a replay early: {@code waiting} stays for a later start. */
   private Replay stop(
-      List<List<String>> documents,
-      int lost,
-      List<Entry> waiting,
-      Entry first,
-      @Nullable double[][] corners) {
-    waiting.set(0, first); // with its counted attempt
+      List<List<String>> documents, int lost, List<Entry> waiting, @Nullable double[][] corners) {
     keepFallback(waiting, corners);
     return new Replay(documents, lost, waiting.size());
   }

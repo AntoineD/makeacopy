@@ -62,6 +62,13 @@ public final class BatchCornerDetector {
     return r.confidence != null && r.confidence < MIN_CONFIDENCE;
   }
 
+  /** {@code bmp} scaled down by {@code scale}; {@code bmp} itself when {@code scale} is 1. */
+  static Bitmap prescale(@NonNull Bitmap bmp, float scale) {
+    if (scale >= 1f) return bmp;
+    return Bitmap.createScaledBitmap(
+        bmp, Math.round(bmp.getWidth() * scale), Math.round(bmp.getHeight() * scale), true);
+  }
+
   /**
    * Corners TL,TR,BR,BL in the pixel coordinates of {@code bmp}, or {@code null}. Creates (and
    * recycles) its own downscaled copy.
@@ -71,11 +78,7 @@ public final class BatchCornerDetector {
     float s = ImageOps.detectionScale(bmp.getWidth(), bmp.getHeight());
     Bitmap work = bmp;
     try {
-      if (s < 1f) {
-        work =
-            Bitmap.createScaledBitmap(
-                bmp, Math.round(bmp.getWidth() * s), Math.round(bmp.getHeight() * s), true);
-      }
+      work = prescale(bmp, s);
       return detect(bmp, work, s, null);
     } catch (Throwable t) {
       Log.w(TAG, "detection failed", t);

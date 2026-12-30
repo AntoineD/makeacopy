@@ -15,7 +15,6 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,12 +38,8 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.OptIn;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AlertDialog;
-import androidx.camera.camera2.interop.Camera2Interop;
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
-import androidx.camera.core.AspectRatio;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraState;
 import androidx.camera.core.FocusMeteringAction;
@@ -56,10 +51,6 @@ import androidx.camera.core.MeteringPoint;
 import androidx.camera.core.MeteringPointFactory;
 import androidx.camera.core.Preview;
 import androidx.camera.core.UseCaseGroup;
-import androidx.camera.core.ViewPort;
-import androidx.camera.core.resolutionselector.AspectRatioStrategy;
-import androidx.camera.core.resolutionselector.ResolutionSelector;
-import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
@@ -95,6 +86,7 @@ import de.schliweb.makeacopy.ui.camera.FocusRingView;
 import de.schliweb.makeacopy.ui.camera.SavedCameraZoom;
 import de.schliweb.makeacopy.ui.camera.SavedExposure;
 import de.schliweb.makeacopy.ui.camera.SavedTorch;
+import de.schliweb.makeacopy.ui.camera.ScanUseCases;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.ui.export.session.CompletedScan;
 import de.schliweb.makeacopy.utils.geom.Point;
@@ -109,7 +101,6 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javax.inject.Inject;
 
@@ -237,6 +228,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     settings = new BatchScanSettings(appCtx);
     pipeline = new BatchScanPipeline(appCtx, docQuadRunner, scansRepository, settings);
     executor = BatchExecutor.get();
+    // Fragment lifetime: the model is not loaded again each time the view is rebuilt
+    voice = new VoiceCommandListener(appCtx, this);
     journal = BatchExportJournal.forFilesDir(appCtx.getFilesDir());
     captures = BatchCaptureStore.forFilesDir(appCtx.getFilesDir());
     // First task: nothing of this session is processed before the previous one is recovered
@@ -279,7 +272,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     // As CameraFragment: FIT_CENTER (the live overlay mapping depends on it); a SurfaceView has its
     // own surface that FLAG_SECURE does not cover, so use COMPATIBLE when screen protection is on.
     previewView.setImplementationMode(
-        isSony() || ScreenProtection.isEnabled(requireContext())
+        ScanUseCases.isSony() || ScreenProtection.isEnabled(requireContext())
             ? PreviewView.ImplementationMode.COMPATIBLE
             : PreviewView.ImplementationMode.PERFORMANCE);
     previewView.setScaleType(PreviewView.ScaleType.FIT_CENTER);
@@ -294,7 +287,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     nextPageButton = view.findViewById(R.id.batch_button_next_page);
     detectionPreview = view.findViewById(R.id.batch_detection_preview);
 
-    voice = new VoiceCommandListener(requireContext(), this);
     feedback = new BatchFeedback(voice::pause);
 
     scanButton.setOnClickListener(v -> handleCommand(VoiceCommand.SCAN));
@@ -391,8 +383,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     detectionPreview = null;
     if (settingsDialog != null) settingsDialog.dismiss();
     settingsDialog = null;
-    pipeline.setDetectionListener(null);
-    voice.shutdown();
     feedback.release();
     feedback = null;
     imageCapture = null;
@@ -416,8 +406,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   @Override
   public void onDestroy() {
+    voice.shutdown();
     // The posted outcomes of processed pages stay: they are reported after leaving
-    pipeline.setDetectionListener(null);
     // After the already queued pages; the open document is closed and exported before the
     // pipeline (and its OCR engine) goes away. Not on pause: the user may come back.
     executor.execute(this::closeAndExportOpenDocument);
@@ -468,15 +458,15 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           previewView.getDisplay() != null
               ? previewView.getDisplay().getRotation()
               : Surface.ROTATION_0;
-      Preview preview = buildPreview(rotation);
+      Preview preview = ScanUseCases.buildPreview(rotation);
       preview.setSurfaceProvider(previewView.getSurfaceProvider());
-      ImageCapture capture = buildImageCapture(rotation);
-      ImageAnalysis analysis = buildImageAnalysis(rotation);
+      ImageCapture capture = ScanUseCases.buildImageCapture(rotation);
+      ImageAnalysis analysis = ScanUseCases.buildImageAnalysis(rotation);
       // Shared ViewPort (as CameraFragment#bindUseCases): common field of view for preview,
       // analysis and capture so the live overlay lines up with what is shown.
       UseCaseGroup group =
           new UseCaseGroup.Builder()
-              .setViewPort(buildSharedViewPort(rotation))
+              .setViewPort(ScanUseCases.buildSharedViewPort(previewView, getResources(), rotation))
               .addUseCase(preview)
               .addUseCase(analysis)
               .addUseCase(capture)
@@ -485,9 +475,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       Camera bound =
           provider.bindToLifecycle(getViewLifecycleOwner(), zoom.selector(provider), group);
       camera = bound;
-      zoomRatio = zoom.apply(bound);
-      SavedExposure.apply(appCtx, bound);
-      SavedTorch.apply(requireActivity(), bound);
+      applyCameraSettings(bound, zoom);
       // As CameraFragment: CameraX closes the camera when the app is left; zoom, exposure
       // compensation and lamp are lost
       bound
@@ -497,9 +485,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               getViewLifecycleOwner(),
               state -> {
                 if (state.getType() != CameraState.Type.OPEN || camera != bound) return;
-                zoomRatio = zoom.apply(bound);
-                SavedExposure.apply(appCtx, bound);
-                SavedTorch.apply(requireActivity(), bound);
+                applyCameraSettings(bound, zoom);
                 updateUi();
               });
       if (cornersOverlay != null) {
@@ -517,112 +503,11 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     }
   }
 
-  private static boolean isSony() {
-    return "sony".equalsIgnoreCase(Build.MANUFACTURER);
-  }
-
-  // Same emulator check as CameraFragment#bindWithTier.
-  private static boolean isEmulator() {
-    return Build.HARDWARE.contains("goldfish")
-        || Build.HARDWARE.contains("ranchu")
-        || Build.PRODUCT.contains("sdk")
-        || Build.MODEL.contains("Emulator")
-        || Build.MODEL.contains("Android SDK built for");
-  }
-
-  private static ResolutionSelector.Builder ratio43Selector() {
-    return new ResolutionSelector.Builder()
-        .setAspectRatioStrategy(
-            new AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO));
-  }
-
-  /** Same Preview configuration as CameraFragment#bindWithTier (PERF tier). */
-  @OptIn(markerClass = ExperimentalCamera2Interop.class)
-  private Preview buildPreview(int rotation) {
-    Preview.Builder builder =
-        new Preview.Builder()
-            .setResolutionSelector(ratio43Selector().build())
-            .setTargetRotation(rotation);
-    if (!isSony() && !isEmulator()) {
-      new Camera2Interop.Extender<>(builder)
-          .setCaptureRequestOption(
-              android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-              new android.util.Range<>(15, 30));
-    }
-    return builder.build();
-  }
-
-  /** Same ImageCapture configuration as CameraFragment#bindWithTier (PERF tier). */
-  @OptIn(markerClass = ExperimentalCamera2Interop.class)
-  private ImageCapture buildImageCapture(int rotation) {
-    ResolutionSelector.Builder rs =
-        ratio43Selector()
-            .setResolutionStrategy(
-                new ResolutionStrategy(
-                    new android.util.Size(4032, 3024),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER));
-    ImageCapture.Builder builder =
-        new ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setResolutionSelector(rs.build())
-            .setTargetRotation(rotation)
-            .setJpegQuality(98);
-    if (!isSony() && !isEmulator()) {
-      Camera2Interop.Extender<ImageCapture> ext = new Camera2Interop.Extender<>(builder);
-      ext.setCaptureRequestOption(
-          android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-          new android.util.Range<>(15, 30));
-      ext.setCaptureRequestOption(
-          android.hardware.camera2.CaptureRequest.NOISE_REDUCTION_MODE,
-          android.hardware.camera2.CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
-      ext.setCaptureRequestOption(
-          android.hardware.camera2.CaptureRequest.EDGE_MODE,
-          android.hardware.camera2.CaptureRequest.EDGE_MODE_HIGH_QUALITY);
-      ext.setCaptureRequestOption(
-          android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-          android.hardware.camera2.CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
-      ext.setCaptureRequestOption(
-          android.hardware.camera2.CaptureRequest.SHADING_MODE,
-          android.hardware.camera2.CaptureRequest.SHADING_MODE_HIGH_QUALITY);
-      ext.setCaptureRequestOption(
-          android.hardware.camera2.CaptureRequest.CONTROL_ENABLE_ZSL, false);
-    }
-    return builder.build();
-  }
-
-  /** Live-analysis use case: 4:3, 1280x960 YUV, latest frame only (as CameraFragment). */
-  private ImageAnalysis buildImageAnalysis(int rotation) {
-    ResolutionSelector rs =
-        ratio43Selector()
-            .setResolutionStrategy(
-                new ResolutionStrategy(
-                    new android.util.Size(1280, 960),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
-            .build();
-    return new ImageAnalysis.Builder()
-        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-        .setTargetRotation(rotation)
-        .setResolutionSelector(rs)
-        .build();
-  }
-
-  /** As CameraFragment#buildSharedViewPort. */
-  private ViewPort buildSharedViewPort(int rotation) {
-    try {
-      if (previewView != null && previewView.getWidth() > 0 && previewView.getHeight() > 0) {
-        ViewPort vp = previewView.getViewPort(rotation);
-        if (vp != null) return vp;
-      }
-    } catch (RuntimeException e) {
-      Log.w(TAG, "PreviewView.getViewPort failed, using 4:3 fallback", e);
-    }
-    boolean portrait =
-        getResources().getConfiguration().orientation
-            == android.content.res.Configuration.ORIENTATION_PORTRAIT;
-    android.util.Rational ratio =
-        portrait ? new android.util.Rational(3, 4) : new android.util.Rational(4, 3);
-    return new ViewPort.Builder(ratio, rotation).setScaleType(ViewPort.FIT).build();
+  /** What the camera screen set, lost whenever the camera is closed. */
+  private void applyCameraSettings(Camera bound, SavedCameraZoom zoom) {
+    zoomRatio = zoom.apply(bound);
+    SavedExposure.apply(appCtx, bound);
+    SavedTorch.apply(requireActivity(), bound);
   }
 
   // ---- live document detection overlay (see LiveCornerAnalyzer) ----
@@ -723,15 +608,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   /**
    * Takes one picture into a file of {@code newFile}; the caller of {@code onFile} owns (deletes)
-   * the file, as does {@code onGone}, which gets a picture saved after the screen went away. Both
-   * other callbacks are told whether "terminé" was heard during the capture, so that the screen is
-   * left once they have dealt with it.
+   * the file, as does {@code onGone}, which gets a picture saved after the screen went away. {@code
+   * onFile} is told whether "terminé" was heard during the capture, so that the screen is left once
+   * it has dealt with the picture; after {@code onFail} it is left here.
    */
   private void capture(
-      Callable<File> newFile,
-      Captured onFile,
-      Consumer<File> onGone,
-      BiConsumer<String, Boolean> onFail) {
+      Callable<File> newFile, Captured onFile, Consumer<File> onGone, Consumer<String> onFail) {
     if (imageCapture == null) {
       captureFailed(appCtx.getString(R.string.batch_reason_camera_not_ready), onFail);
       return;
@@ -798,8 +680,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   }
 
   /** Every capture that yields no picture ends here. */
-  private void captureFailed(@Nullable String msg, BiConsumer<String, Boolean> onFail) {
-    onFail.accept(msg, sm.onCaptureFinished());
+  private void captureFailed(@Nullable String msg, Consumer<String> onFail) {
+    boolean exit = sm.onCaptureFinished();
+    onFail.accept(msg);
+    if (exit && isViewAlive()) exit(); // after the failure was reported
   }
 
   private void takePicture(
@@ -807,7 +691,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       File file,
       Captured onFile,
       Consumer<File> onGone,
-      BiConsumer<String, Boolean> onFail,
+      Consumer<String> onFail,
       long tCommand,
       PreCaptureFocus.Outcome focus) {
     if (!isAdded() || imageCapture != ic) { // view destroyed while metering
@@ -914,7 +798,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
 
   /** True while work may still be submitted (fragment not destroyed). */
   private boolean isExecutorAlive() {
-    return executor != null && !destroyed;
+    return !destroyed;
   }
 
   /** Deletes a capture that will not be processed (any more). */
@@ -936,7 +820,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         });
   }
 
-  private void failCapture(@Nullable String msg, Request request, boolean exitRequested) {
+  private void failCapture(@Nullable String msg, Request request) {
     recordFailedAttempt(request);
     if (!isViewAlive()) {
       UIUtils.showToast(appCtx, R.string.batch_page_not_scanned, Toast.LENGTH_LONG);
@@ -950,16 +834,14 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                 : R.string.batch_last_failed,
             reasonOrUnknown(msg)));
     updateUi();
-    if (exitRequested) exit(); // after the failure was reported
   }
 
   /** Failure of the framing reference capture: must not touch the batch page state. */
-  private void failFramingCapture(boolean exitRequested) {
+  private void failFramingCapture() {
     if (!isViewAlive()) return;
     if (feedback != null) feedback.error();
     UIUtils.showToast(requireContext(), R.string.batch_framing_capture_failed, Toast.LENGTH_SHORT);
     updateUi();
-    if (exitRequested) exit();
   }
 
   /** The state machine refused a capture (paused / already capturing). */
@@ -1023,14 +905,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private void handleCommand(VoiceCommand command) {
     // The commands that take a page need somewhere to put it and a framing that still applies.
     // While paused or capturing they are ignored anyway: neither refused aloud nor a failed attempt
-    if (sm.getState() == BatchScanStateMachine.State.IDLE
-        && (command == VoiceCommand.SCAN
-            || command == VoiceCommand.SUITE
-            || command == VoiceCommand.REFAIS)) {
-      Request request =
-          command == VoiceCommand.SCAN
-              ? Request.SCAN
-              : command == VoiceCommand.SUITE ? Request.SUITE : Request.REFAIS;
+    Request request = requestFor(command);
+    if (sm.getState() == BatchScanStateMachine.State.IDLE && request != null) {
       if (!BatchScanPipeline.isInboxReady(requireContext())) {
         refuse(request, getString(R.string.batch_need_inbox));
         return;
@@ -1053,18 +929,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     }
     switch (action) {
       case CAPTURE:
-        captureFor(Request.SCAN);
-        break;
-      case APPEND:
-        captureFor(Request.SUITE);
+        // What "refais" means depends on the last attempt (see BatchDocumentStack#plan); a page to
+        // replace is only deleted once the new one is saved.
+        captureFor(request);
         break;
       case UNDO:
         enqueueUndo();
-        break;
-      case REDO:
-        // What "refais" means depends on the last attempt (see BatchDocumentStack#plan); a page to
-        // replace is only deleted once the new one is saved.
-        captureFor(Request.REFAIS);
         break;
       case EXIT:
         exit();
@@ -1073,6 +943,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         break;
     }
     updateUi();
+  }
+
+  /** The page request of a command, or {@code null} if it takes no page. */
+  @Nullable
+  private static Request requestFor(VoiceCommand command) {
+    return switch (command) {
+      case SCAN -> Request.SCAN;
+      case SUITE -> Request.SUITE;
+      case REFAIS -> Request.REFAIS;
+      default -> null;
+    };
   }
 
   /** A command that takes a page is not carried out: tells why. */
@@ -1105,7 +986,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           captures.keepForRetry(file);
           UIUtils.showToast(appCtx, R.string.batch_photo_added_later, Toast.LENGTH_LONG);
         },
-        (msg, exitRequested) -> failCapture(msg, request, exitRequested));
+        msg -> failCapture(msg, request));
   }
 
   /**
@@ -1151,11 +1032,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       File file, Request request, BatchScanSettings.CropSpec crop, boolean focusMissed) {
     sm.onProcessingStarted();
     updateUi();
-    if (!isExecutorAlive()) {
-      sm.onProcessingFinished();
-      discard(file);
-      return;
-    }
     final long tEnqueued = SystemClock.elapsedRealtime();
     executor.execute(
         () -> {
@@ -1199,20 +1075,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
                     replace ? R.string.batch_page_replaced : R.string.batch_page_saved,
                     c.pageNumber());
             msg = exported != null ? exported + "\n" + saved : saved;
+            // The page is kept, but the user is not looking at the screen: the tone tells them
             if (page.ocrFailed()) {
-              // The page is kept, but the user is not looking at the screen: the tone tells them
               msg += "\n" + appCtx.getString(R.string.batch_page_without_text);
-              error = true;
+              problem = BatchExitReport.Problem.TO_CHECK;
             }
             if (focusMissed) {
               msg += "\n" + appCtx.getString(R.string.batch_page_blurry);
-              error = true;
+              problem = BatchExitReport.Problem.TO_CHECK;
             }
             if (page.cropGuessed()) {
               msg += "\n" + appCtx.getString(R.string.batch_page_crop_guessed);
-              error = true;
-            }
-            if (page.ocrFailed() || focusMissed || page.cropGuessed()) {
               problem = BatchExitReport.Problem.TO_CHECK;
             }
           } catch (Throwable t) {
@@ -1245,14 +1118,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             if (kept) msg += "\n" + appCtx.getString(R.string.batch_photo_kept);
             error = true;
           }
-          postState(msg, true, error);
-          final BatchExitReport.Problem found = problem;
-          if (found != null) {
-            main.post(
-                () -> {
-                  if (destroyed) leftReport.add(found);
-                });
-          }
+          postState(msg, true, error || problem != null, problem);
         });
   }
 
@@ -1491,7 +1357,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     keep.accept(r.remaining());
     final int missing = r.missing() + lost;
     // Documents held back because of unknown pages are not exported either
-    final int failed = r.failed() + unknown.size();
+    final int failed = r.remaining().size() + unknown.size();
     if (r.recovered() == 0 && failed == 0 && missing == 0 && waiting == 0) return;
     List<String> lines = new ArrayList<>();
     if (r.recovered() > 0) {
@@ -1507,7 +1373,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
       lines.add(appCtx.getString(R.string.batch_recovery_captures_waiting, waiting));
     }
     Log.i(TAG, "recovery: " + String.join("\n", lines));
-    postState(String.join("\n", lines), false, failed > 0 || missing > 0 || waiting > 0);
+    postState(String.join("\n", lines), false, failed > 0 || missing > 0 || waiting > 0, null);
   }
 
   private static boolean hasImage(CompletedScan scan) {
@@ -1556,16 +1422,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               }
               break;
           }
-          postState(msg, false, error);
+          postState(msg, false, error, null);
         });
   }
 
   /**
    * Posts the outcome of an executor task to the main thread: counters, message, tone and, for a
    * processed page, the end of its processing. A processed page without error gets the "saved"
-   * tone.
+   * tone. A page's {@code problem} is reported later if the screen is gone by then.
    */
-  private void postState(String msg, boolean pageProcessed, boolean error) {
+  private void postState(
+      String msg, boolean pageProcessed, boolean error, @Nullable BatchExitReport.Problem problem) {
     final BatchDocumentStack.Counts snapshot = docs.snapshot();
     main.post(
         () -> {
@@ -1573,6 +1440,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           if (pageProcessed) sm.onProcessingFinished();
           counts = snapshot;
           lastMessage = msg;
+          if (destroyed && problem != null) leftReport.add(problem);
           if (!isViewAlive()) return;
           if (feedback != null) {
             if (error) feedback.error();
@@ -1768,7 +1636,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           }
           if (isStateSaved()) { // the editor cannot be opened any more
             discard(file);
-            failFramingCapture(false);
+            failFramingCapture();
             return;
           }
           if (settingsDialog != null) settingsDialog.dismiss();
@@ -1784,6 +1652,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           }
         },
         this::discard,
-        (msg, exitRequested) -> failFramingCapture(exitRequested));
+        msg -> failFramingCapture());
   }
 }

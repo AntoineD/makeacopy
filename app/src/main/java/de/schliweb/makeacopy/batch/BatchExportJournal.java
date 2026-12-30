@@ -232,11 +232,11 @@ public final class BatchExportJournal {
    * What {@link #recover} did.
    *
    * @param recovered documents exported
-   * @param failed documents whose export failed
-   * @param remaining the journal to keep: the failed documents, reduced to the pages still known
+   * @param remaining the journal to keep: the documents whose export failed, reduced to the pages
+   *     still known
    * @param missing pages of the journal that are gone, also those of dropped documents
    */
-  public record Recovery(int recovered, int failed, List<List<String>> remaining, int missing) {}
+  public record Recovery(int recovered, List<List<String>> remaining, int missing) {}
 
   /**
    * Exports the documents of a journal. Pages are looked up with {@code resolve} ({@code null}:
@@ -250,7 +250,6 @@ public final class BatchExportJournal {
       @NonNull Predicate<List<P>> export,
       @NonNull Consumer<List<List<String>>> onProgress) {
     int recovered = 0;
-    int failed = 0;
     int missing = 0;
     List<List<String>> remaining = new ArrayList<>();
     List<List<String>> todo = sanitize(documents);
@@ -281,11 +280,10 @@ public final class BatchExportJournal {
       if (ok) {
         recovered++;
       } else {
-        failed++;
         remaining.add(known);
       }
       onProgress.accept(stillPending(remaining, todo, i + 1));
     }
-    return new Recovery(recovered, failed, remaining, missing);
+    return new Recovery(recovered, remaining, missing);
   }
 }

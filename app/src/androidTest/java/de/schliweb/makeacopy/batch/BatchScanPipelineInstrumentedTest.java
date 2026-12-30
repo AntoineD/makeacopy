@@ -17,7 +17,6 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
-import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -28,20 +27,17 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
 import com.tom_roush.pdfbox.text.PDFTextStripper;
 import de.schliweb.makeacopy.data.CompletedScansRegistry;
-import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScanEntity;
 import de.schliweb.makeacopy.data.library.ScanIndexMeta;
 import de.schliweb.makeacopy.data.library.ScanSearchResult;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.corners.DocQuadDetector;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
-import de.schliweb.makeacopy.settings.SettingsCatalog;
 import de.schliweb.makeacopy.testutil.PdfBoxTesting;
 import de.schliweb.makeacopy.ui.crop.CropAspectRatio;
 import de.schliweb.makeacopy.ui.crop.CropPrefsHelper;
@@ -58,13 +54,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -92,10 +85,9 @@ public class BatchScanPipelineInstrumentedTest {
   private static final int[][] PAGE = {{150, 200}, {1050, 200}, {1050, 1400}, {150, 1400}};
 
   private Context context;
-  private PrefsSnapshot prefs;
+  private BatchTestEnv env;
   private BatchScanSettings settings;
   private CompletedScansRegistry registry;
-  private Set<String> formerScanIds;
   private final FakeScansRepository library = new FakeScansRepository();
   private final List<File> captures = new ArrayList<>();
   private BatchScanPipeline pipeline;
@@ -103,21 +95,9 @@ public class BatchScanPipelineInstrumentedTest {
   @Before
   public void setUp() {
     context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-    prefs =
-        PrefsSnapshot.takeAndClear(
-            context,
-            SettingsCatalog.PREFS_VOICE_BATCH,
-            SettingsCatalog.PREFS_CROP,
-            ExportPrefsHelper.PREFS_LOCATIONS,
-            "export_options");
+    env = new BatchTestEnv(context);
     registry = CompletedScansRegistry.get(context);
-    formerScanIds = scanIds();
-
-    control(FakeInboxDocumentsProvider.RESET, null);
-    control(FakeInboxDocumentsProvider.GRANT, context.getPackageName());
-    useInbox();
-    // No OCR (and no model) except in the test that asks for it
-    exportOption("skip_ocr", true);
+    env.useFakeInbox();
 
     settings = new BatchScanSettings(context);
     settings.setCropMode(BatchScanSettings.CropMode.FIXED);
@@ -132,18 +112,9 @@ public class BatchScanPipelineInstrumentedTest {
   public void tearDown() {
     try {
       pipeline.close();
-      for (String id : scanIds()) {
-        if (!formerScanIds.contains(id)) RegistryCleaner.removeEntryAndFiles(context, id);
-      }
-      for (String id : library.indexedIds) {
-        // the library's OCR text is in scans/<id>/
-        RegistryCleaner.removeEntryAndFiles(context, id);
-        new File(context.getFilesDir(), "scans_covers/" + id + ".jpg").delete();
-      }
       for (File f : captures) f.delete();
-      control(FakeInboxDocumentsProvider.RESET, null);
     } finally {
-      prefs.restore();
+      env.tearDown(library.indexedIds);
     }
   }
 
@@ -163,7 +134,7 @@ public class BatchScanPipelineInstrumentedTest {
     assertNotNull("page file", stored);
     assertColor(RED, stored.getPixel(stored.getWidth() / 2, stored.getHeight() / 2));
     assertEquals("warped to the framing", 0.75, stored.getWidth() / (double) stored.getHeight(), .05);
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertTrue(library.entries.isEmpty());
   }
 
@@ -222,7 +193,7 @@ public class BatchScanPipelineInstrumentedTest {
   public void singlePagePdf() throws Exception {
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(1, files.size());
     String name = files.keySet().iterator().next();
     assertTrue(name, name.endsWith(".pdf"));
@@ -235,10 +206,10 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void singlePageJpeg() throws Exception {
-    exportOption("export_as_jpeg", true);
+    env.exportOption("export_as_jpeg", true);
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(GREEN)));
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(1, files.size());
     String name = files.keySet().iterator().next();
     assertTrue(name, name.endsWith(".jpg"));
@@ -255,11 +226,11 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void threePagesJpegAsZip() throws Exception {
-    exportOption("export_as_jpeg", true);
+    env.exportOption("export_as_jpeg", true);
     settings.setJpegMultiPage(BatchScanSettings.JpegMultiPage.ZIP);
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(threePages());
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(1, files.size());
     String name = files.keySet().iterator().next();
     assertTrue(name, name.endsWith(".zip"));
@@ -279,10 +250,10 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void numberedJpegSeriesAreNeverMixed() throws Exception {
-    exportOption("export_as_jpeg", true);
+    env.exportOption("export_as_jpeg", true);
     BatchScanPipeline.ExportHandle first = pipeline.exportDocument(threePages());
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     List<String> firstNames = new ArrayList<>(files.keySet());
     assertEquals(3, firstNames.size());
     String base = firstNames.get(0).replace("_001.jpg", "");
@@ -299,7 +270,7 @@ public class BatchScanPipelineInstrumentedTest {
 
     pipeline.exportDocument(List.of(page(BLUE), page(RED)));
 
-    files = inbox();
+    files = env.inbox();
     assertEquals(5, files.size());
     assertSeries(files, base, RED, GREEN, BLUE);
     assertSeries(files, base + "_2", BLUE, RED);
@@ -313,7 +284,7 @@ public class BatchScanPipelineInstrumentedTest {
 
     assertTrue(pipeline.unexport(handle));
 
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertTrue(library.entries.isEmpty());
     for (BatchScanPipeline.Page p : pages) assertNotNull(registry.findById(p.scanId()));
     assertOnePdfWithThreePages(pipeline.exportDocument(pages));
@@ -330,7 +301,7 @@ public class BatchScanPipelineInstrumentedTest {
     BatchScanPipeline.ExportHandle second = pipeline.exportDocument(pages);
 
     assertEquals(2, second.pageCount());
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(1, files.size());
     assertPdf(files.values().iterator().next(), RED, GREEN);
     assertLibrary(second, 2);
@@ -339,14 +310,14 @@ public class BatchScanPipelineInstrumentedTest {
   @Test
   public void unexportReportsRefusedDeletion() throws Exception {
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
-    control(FakeInboxDocumentsProvider.REFUSE_DELETE, "true");
+    env.control(FakeInboxDocumentsProvider.REFUSE_DELETE, "true");
 
     assertFalse(pipeline.unexport(handle));
-    assertEquals(1, inbox().size());
+    assertEquals(1, env.inbox().size());
 
-    control(FakeInboxDocumentsProvider.REFUSE_DELETE, "false");
+    env.control(FakeInboxDocumentsProvider.REFUSE_DELETE, "false");
     assertTrue(pipeline.unexport(handle));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     // already gone counts as deleted
     assertTrue(pipeline.unexport(handle));
   }
@@ -355,10 +326,10 @@ public class BatchScanPipelineInstrumentedTest {
   public void processingACaptureAgainReplacesItsPage() throws Exception {
     File capture = capture(RED, false);
     String first = process(capture).scanId();
-    int count = scanIds().size();
+    int count = env.scanIds().size();
 
     assertEquals(first, process(capture).scanId());
-    assertEquals(count, scanIds().size());
+    assertEquals(count, env.scanIds().size());
   }
 
   @Test
@@ -372,20 +343,20 @@ public class BatchScanPipelineInstrumentedTest {
   @Test
   public void failedExistenceCheckCountsAsNotDeleted() throws Exception {
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
-    control(FakeInboxDocumentsProvider.REFUSE_DELETE, "true");
-    control(FakeInboxDocumentsProvider.FAIL_QUERY, "true");
+    env.control(FakeInboxDocumentsProvider.REFUSE_DELETE, "true");
+    env.control(FakeInboxDocumentsProvider.FAIL_QUERY, "true");
 
     assertFalse(pipeline.unexport(handle));
 
-    control(FakeInboxDocumentsProvider.FAIL_QUERY, "false");
-    assertEquals(1, inbox().size());
+    env.control(FakeInboxDocumentsProvider.FAIL_QUERY, "false");
+    assertEquals(1, env.inbox().size());
   }
 
   @Test
   public void failedSeriesLeavesNothingAndCanBeRetried() throws Exception {
-    exportOption("export_as_jpeg", true);
+    env.exportOption("export_as_jpeg", true);
     List<BatchScanPipeline.Page> pages = threePages();
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "3");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "3");
 
     BatchScanPipeline.PipelineException e =
         assertThrows(
@@ -393,13 +364,13 @@ public class BatchScanPipelineInstrumentedTest {
 
     assertEquals(BatchScanPipeline.Reason.OTHER, e.reason);
     assertEquals("two files were written before the failure", 2, library.indexedIds.size());
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertTrue(library.entries.isEmpty());
     for (BatchScanPipeline.Page p : pages) assertNotNull(registry.findById(p.scanId()));
 
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(pages);
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(3, files.size());
     assertSeries(
         files, files.keySet().iterator().next().replace("_001.jpg", ""), RED, GREEN, BLUE);
@@ -418,10 +389,10 @@ public class BatchScanPipelineInstrumentedTest {
     assertNotNull(registry.findById(page.scanId()));
     assertTrue(library.entries.isEmpty());
 
-    useInbox();
+    env.useInbox();
     assertTrue(BatchScanPipeline.isInboxReady(context));
     pipeline.exportDocument(List.of(page));
-    assertPdf(inbox().values().iterator().next(), RED);
+    assertPdf(env.inbox().values().iterator().next(), RED);
   }
 
   @Test
@@ -435,27 +406,27 @@ public class BatchScanPipelineInstrumentedTest {
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(recovered);
 
     assertEquals(2, handle.pageCount());
-    assertPdf(inbox().values().iterator().next(), GREEN, BLUE);
+    assertPdf(env.inbox().values().iterator().next(), GREEN, BLUE);
   }
 
   @Test
   public void emptyDocumentIsRejected() {
     assertThrows(
         BatchScanPipeline.PipelineException.class, () -> pipeline.exportDocument(List.of()));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
   }
 
   // ---- TXT export of the OCR text ----
 
   @Test
   public void txtNextToAMultiPagePdf() throws Exception {
-    exportOption("include_ocr", true);
+    env.exportOption("include_ocr", true);
     List<BatchScanPipeline.Page> pages =
         List.of(textPage(RED, "first page é"), textPage(GREEN, "second page"));
 
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(pages);
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(files.keySet().toString(), 2, files.size());
     String pdf = handle.displayName();
     assertTrue(pdf, pdf.endsWith(".pdf"));
@@ -465,19 +436,19 @@ public class BatchScanPipelineInstrumentedTest {
     assertLibrary(handle, 2);
 
     assertTrue(pipeline.unexport(handle));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertTrue(library.entries.isEmpty());
   }
 
   @Test
   public void txtNextToANumberedSeries() throws Exception {
-    exportOption("include_ocr", true);
-    exportOption("export_as_jpeg", true);
+    env.exportOption("include_ocr", true);
+    env.exportOption("export_as_jpeg", true);
     List<BatchScanPipeline.Page> pages = List.of(textPage(RED, "one"), textPage(BLUE, "two"));
 
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(pages);
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(files.keySet().toString(), 3, files.size());
     assertTrue(handle.displayName(), handle.displayName().endsWith("_001.jpg"));
     String base = handle.displayName().replace("_001.jpg", "");
@@ -487,31 +458,31 @@ public class BatchScanPipelineInstrumentedTest {
     assertEquals(2, handle.libraryIds().size());
 
     assertTrue(pipeline.unexport(handle));
-    assertTrue(inbox().isEmpty());
+    assertTrue(env.inbox().isEmpty());
     assertTrue(library.entries.isEmpty());
   }
 
   @Test
   public void noTxtWithoutText() throws Exception {
-    exportOption("include_ocr", true);
+    env.exportOption("include_ocr", true);
 
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page(RED)));
 
-    assertEquals(1, inbox().size());
+    assertEquals(1, env.inbox().size());
     assertEquals(1, handle.uris().size());
   }
 
   @Test
   public void failedTxtKeepsTheDocument() throws Exception {
-    exportOption("include_ocr", true);
+    env.exportOption("include_ocr", true);
     BatchScanPipeline.Page page = textPage(RED, "text");
-    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "2");
+    env.control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "2");
 
     BatchScanPipeline.ExportHandle handle = pipeline.exportDocument(List.of(page));
 
-    assertEquals(1, inbox().size());
+    assertEquals(1, env.inbox().size());
     assertEquals(1, handle.uris().size());
-    assertPdf(inbox().values().iterator().next(), RED);
+    assertPdf(env.inbox().values().iterator().next(), RED);
     assertLibrary(handle, 1);
   }
 
@@ -519,7 +490,7 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void ocrFollowsTheGlobalOption() throws Exception {
-    exportOption("skip_ocr", false);
+    env.exportOption("skip_ocr", false);
     Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
     Canvas canvas = new Canvas(bmp);
     canvas.drawColor(Color.rgb(30, 30, 30));
@@ -539,7 +510,7 @@ public class BatchScanPipelineInstrumentedTest {
     assertNotNull("recognized text", text);
     assertTrue(text, text.toLowerCase(Locale.ROOT).contains("elephant"));
     pipeline.exportDocument(List.of(page));
-    assertPdf(inbox().values().iterator().next(), Color.WHITE);
+    assertPdf(env.inbox().values().iterator().next(), Color.WHITE);
   }
 
   // ---- OCR result read back from disk ----
@@ -558,27 +529,27 @@ public class BatchScanPipelineInstrumentedTest {
     }
 
     BatchScanPipeline.ExportHandle first = pipeline.exportDocument(pages);
-    assertPdfText(inbox().get(first.displayName()), "Alphabravo", "Charliedelta");
+    assertPdfText(env.inbox().get(first.displayName()), "Alphabravo", "Charliedelta");
     assertTrue(pipeline.unexport(first));
 
     // the successful export released the OCR: it now comes from the persisted files
     BatchScanPipeline.ExportHandle second = pipeline.exportDocument(pages);
 
-    assertPdf(inbox().get(second.displayName()), RED, GREEN);
-    assertPdfText(inbox().get(second.displayName()), "Alphabravo", "Charliedelta");
+    assertPdf(env.inbox().get(second.displayName()), RED, GREEN);
+    assertPdfText(env.inbox().get(second.displayName()), "Alphabravo", "Charliedelta");
     assertLibraryText(second, "Alpha bravo\n\nCharlie delta");
   }
 
   @Test
   public void recoveredPagesKeepTheTextLayer() throws Exception {
-    exportOption("include_ocr", true);
+    env.exportOption("include_ocr", true);
     CompletedScan one = persist(RED, "Alpha bravo", words("Alpha", "bravo"));
     CompletedScan two = persist(GREEN, "Charlie delta", words("Charlie", "delta"));
 
     BatchScanPipeline.ExportHandle handle =
         pipeline.exportDocument(List.of(recovered(one), recovered(two)));
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     String pdf = handle.displayName();
     assertPdfText(files.get(pdf), "Alphabravo", "Charliedelta");
     assertText("Alpha bravo\n\nCharlie delta", files.get(pdf.replace(".pdf", ".txt")));
@@ -603,7 +574,7 @@ public class BatchScanPipelineInstrumentedTest {
 
   @Test
   public void damagedOcrFilesDoNotFailTheExport() throws Exception {
-    exportOption("include_ocr", true);
+    env.exportOption("include_ocr", true);
     CompletedScan withWords = persist(RED, "Alpha bravo", words("Alpha", "bravo"));
     CompletedScan plain = persist(GREEN, "Charlie delta", null);
     for (CompletedScan s : List.of(withWords, plain)) {
@@ -618,7 +589,7 @@ public class BatchScanPipelineInstrumentedTest {
     BatchScanPipeline.ExportHandle handle =
         pipeline.exportDocument(List.of(recovered(withWords), recovered(plain)));
 
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals("no TXT: " + files.keySet(), 1, files.size());
     assertPdf(files.get(handle.displayName()), RED, GREEN);
     assertPdfText(files.get(handle.displayName()), "", "");
@@ -693,26 +664,10 @@ public class BatchScanPipelineInstrumentedTest {
       assertEquals(detections.toString(), BatchScanPipeline.Reason.NO_DOCUMENT, e.reason);
     }
     assertTrue("capture left to the caller", capture.exists());
-    assertEquals("registry unchanged", formerScanIds, scanIds());
+    assertEquals("registry unchanged", env.formerScanIds(), env.scanIds());
   }
 
   // ---- helpers ----
-
-  private void useInbox() {
-    ExportPrefsHelper.setInboxUri(context, FakeInboxDocumentsProvider.treeUri().toString());
-  }
-
-  private void control(String method, String arg) {
-    context
-        .getContentResolver()
-        .call(FakeInboxDocumentsProvider.AUTHORITY, method, arg, null);
-  }
-
-  private Set<String> scanIds() {
-    Set<String> ids = new HashSet<>();
-    for (CompletedScan s : registry.listAllOrderedByDateDesc()) ids.add(s.id());
-    return ids;
-  }
 
   private File newCaptureFile() throws IOException {
     File f = File.createTempFile("batch-test", ".jpg", context.getCacheDir());
@@ -858,14 +813,6 @@ public class BatchScanPipelineInstrumentedTest {
     return save(bmp);
   }
 
-  private void exportOption(String key, boolean value) {
-    context
-        .getSharedPreferences("export_options", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean(key, value)
-        .commit();
-  }
-
   private void assertText(String expected, Uri uri) throws IOException {
     assertNotNull("TXT file", uri);
     try (InputStream in = context.getContentResolver().openInputStream(uri)) {
@@ -888,31 +835,8 @@ public class BatchScanPipelineInstrumentedTest {
             BatchScanPipeline.PipelineException.class, () -> pipeline.processPage(capture, crop));
     assertEquals(reason, e.reason);
     assertTrue("capture left to the caller", capture.exists());
-    assertEquals("registry unchanged", formerScanIds, scanIds());
-    assertTrue(inbox().isEmpty());
-  }
-
-  /** The inbox content, sorted by file name. */
-  private Map<String, Uri> inbox() {
-    Uri tree = FakeInboxDocumentsProvider.treeUri();
-    Uri children =
-        DocumentsContract.buildChildDocumentsUriUsingTree(tree, FakeInboxDocumentsProvider.ROOT_ID);
-    Map<String, Uri> files = new TreeMap<>();
-    try (Cursor c =
-        context
-            .getContentResolver()
-            .query(
-                children,
-                new String[] {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME},
-                null,
-                null,
-                null)) {
-      while (c.moveToNext()) {
-        files.put(
-            c.getString(1), DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)));
-      }
-    }
-    return files;
+    assertEquals("registry unchanged", env.formerScanIds(), env.scanIds());
+    assertTrue(env.inbox().isEmpty());
   }
 
   /** One library entry for the one exported file. */
@@ -925,7 +849,7 @@ public class BatchScanPipelineInstrumentedTest {
   }
 
   private void assertOnePdfWithThreePages(BatchScanPipeline.ExportHandle handle) throws Exception {
-    Map<String, Uri> files = inbox();
+    Map<String, Uri> files = env.inbox();
     assertEquals(1, files.size());
     String name = files.keySet().iterator().next();
     assertTrue(name, name.endsWith(".pdf"));

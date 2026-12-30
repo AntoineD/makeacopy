@@ -114,16 +114,12 @@ public class FramingEditorFragment extends Fragment {
               safe = BitmapUtils.ensureDisplaySafe(full);
               if (safe != full) {
                 // Corners are in the decoded bitmap's pixels; the displayed one is downscaled.
-                double sx = safe.getWidth() / (double) full.getWidth();
-                double sy = safe.getHeight() / (double) full.getHeight();
                 if (corners != null) {
-                  for (Point p : corners) {
-                    if (p == null) continue;
-                    p.x *= sx;
-                    p.y *= sy;
-                  }
-                  TrapezoidSelectionView.clampImageQuadToBounds(
-                      corners, safe.getWidth(), safe.getHeight());
+                  corners =
+                      BatchScanSettings.denormalize(
+                          BatchScanSettings.normalize(corners, full.getWidth(), full.getHeight()),
+                          safe.getWidth(),
+                          safe.getHeight());
                 }
                 full.recycle();
               }
@@ -186,16 +182,12 @@ public class FramingEditorFragment extends Fragment {
     Bundle result = new Bundle();
     result.putString(RESULT_OUTCOME, outcome);
     getParentFragmentManager().setFragmentResult(RESULT_KEY, result);
-    close();
+    NavHostFragment.findNavController(this).popBackStack();
   }
 
   private void failLoad() {
     UIUtils.showToast(requireContext(), R.string.batch_framing_load_failed, Toast.LENGTH_SHORT);
     finish(OUTCOME_CANCEL);
-  }
-
-  private void close() {
-    if (isAdded()) NavHostFragment.findNavController(this).popBackStack();
   }
 
   @Override

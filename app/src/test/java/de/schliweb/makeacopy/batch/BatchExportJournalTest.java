@@ -212,7 +212,7 @@ public class BatchExportJournalTest {
             progress::add);
     assertEquals(List.of(List.of("a"), List.of("c", "d"), List.of("d")), exported);
     assertEquals(1, r.recovered());
-    assertEquals(2, r.failed());
+    assertEquals(2, r.remaining().size());
     assertEquals(List.of(List.of("c", "d"), List.of("d")), r.remaining());
     // after each document of the journal: failures so far + documents not processed yet
     assertEquals(4, progress.size());
@@ -243,7 +243,7 @@ public class BatchExportJournalTest {
             },
             p -> {});
     assertEquals(0, r.recovered());
-    assertEquals(1, r.failed());
+    assertEquals(1, r.remaining().size());
     assertEquals(List.of(List.of("a")), r.remaining());
   }
 
