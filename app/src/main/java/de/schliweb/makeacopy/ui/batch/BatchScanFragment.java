@@ -72,12 +72,11 @@ import de.schliweb.makeacopy.batch.BatchExecutor;
 import de.schliweb.makeacopy.batch.BatchExitReport;
 import de.schliweb.makeacopy.batch.BatchExportJournal;
 import de.schliweb.makeacopy.batch.BatchFeedback;
+import de.schliweb.makeacopy.batch.BatchRecovery;
 import de.schliweb.makeacopy.batch.BatchScanPipeline;
 import de.schliweb.makeacopy.batch.BatchScanSettings;
 import de.schliweb.makeacopy.batch.BatchScanStateMachine;
-import de.schliweb.makeacopy.batch.BatchSessionPages;
-import de.schliweb.makeacopy.data.CompletedScansRegistry;
-import de.schliweb.makeacopy.data.RegistryCleaner;
+import de.schliweb.makeacopy.batch.BatchSessionLedger;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.camera.CameraCornersOverlay;
@@ -88,7 +87,6 @@ import de.schliweb.makeacopy.ui.camera.SavedExposure;
 import de.schliweb.makeacopy.ui.camera.SavedTorch;
 import de.schliweb.makeacopy.ui.camera.ScanUseCases;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
-import de.schliweb.makeacopy.ui.export.session.CompletedScan;
 import de.schliweb.makeacopy.utils.geom.Point;
 import de.schliweb.makeacopy.utils.ui.HapticsUtils;
 import de.schliweb.makeacopy.utils.ui.ScreenProtection;
@@ -143,23 +141,12 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   private ExecutorService executor;
   // main thread; set in onDestroy: no new work is submitted, queued tasks still run in order
   private boolean destroyed;
-  // Documents not exported yet, for recovery after a process death; executor thread only.
-  private BatchExportJournal journal;
-  // Documents of an earlier run whose recovery export failed: kept in the journal (executor only)
-  private List<List<String>> recoveryFailed = new ArrayList<>();
-
+  // When a photo may be deleted, over the recovery journal; executor thread only.
+  private BatchSessionLedger ledger;
   // Captured pages waiting in the queue, on disk so that they survive a process death
   private BatchCaptureStore captures;
-  // Photos of saved pages the journal does not have yet (it could not be written); executor only
-  private final List<File> unjournaled = new ArrayList<>();
-  // Photos kept for the next start that a following "refais" would make redundant; executor only
-  private final List<File> keptForRetry = new ArrayList<>();
   // Problems of pages processed after the fragment was destroyed; main thread
   private final BatchExitReport leftReport = new BatchExitReport();
-  // The pipeline's fallback corners as last written to the store; executor thread only
-  private double[][] savedCorners;
-  // Identifies this session in BatchSessionPages without keeping the fragment reachable
-  private final Object sessionToken = new Object();
 
   private Context appCtx;
   private BatchScanSettings settings;
@@ -230,8 +217,8 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     executor = BatchExecutor.get();
     // Fragment lifetime: the model is not loaded again each time the view is rebuilt
     voice = new VoiceCommandListener(appCtx, this);
-    journal = BatchExportJournal.forFilesDir(appCtx.getFilesDir());
     captures = BatchCaptureStore.forFilesDir(appCtx.getFilesDir());
+    ledger = new BatchSessionLedger(BatchExportJournal.forFilesDir(appCtx.getFilesDir()), captures);
     // First task: nothing of this session is processed before the previous one is recovered
     executor.execute(this::recoverPendingDocuments);
     // Tied to the fragment (not the view): the editor answers while this fragment's view is gone.
@@ -413,7 +400,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     executor.execute(this::closeAndExportOpenDocument);
     executor.execute(pipeline::close);
     // Last: "annule" is over, only the journal protects what could not be exported
-    executor.execute(() -> BatchSessionPages.release(sessionToken));
+    executor.execute(ledger::release);
     destroyed = true;
     super.onDestroy();
   }
@@ -814,7 +801,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     if (!isExecutorAlive()) return;
     executor.execute(
         () -> {
-          if (request != Request.REFAIS) keptForRetry.clear(); // another page is meant
+          ledger.requestStarted(request);
           docs.fail(docs.plan(request));
           syncJournal(); // a failed "scan" ends the open document
         });
@@ -1042,7 +1029,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           // when the request is resolved here.
           final Kind kind = docs.plan(request);
           final boolean replace = kind == Kind.REPLACE;
-          if (request != Request.REFAIS) keptForRetry.clear(); // another page is meant
+          ledger.requestStarted(request);
           String msg;
           boolean error;
           boolean committed = false;
@@ -1052,18 +1039,16 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             BatchDocumentStack.Commit<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> c =
                 docs.commit(kind, page);
             committed = true;
-            saveCorners();
+            ledger.saveCorners(pipeline.lastCorners());
             // The page is in the registry: it must be in the journal too, before its photo goes
-            unjournaled.add(file);
+            ledger.pageSaved(file);
             syncJournal();
-            // the retake is saved: the earlier photos of this page must not add it again
-            keptForRetry.forEach(captures::done);
-            keptForRetry.clear();
+            ledger.retakeSaved();
             // pages of a document of two or more pages no longer need their in-memory bitmap
             for (BatchScanPipeline.Page p : c.demoted()) p.releaseBitmap();
             // best-effort, failures logged in undoPage
             if (c.replaced() != null) {
-              dropUnjournaled(c.replaced().scanId());
+              ledger.pageRemoved(c.replaced().scanId());
               pipeline.undoPage(c.replaced());
             }
             // The previous document is complete: write it now
@@ -1095,15 +1080,9 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             else Log.w(TAG, "Processing failed", t);
             docs.fail(kind);
             syncJournal();
-            saveCorners();
+            ledger.saveCorners(pipeline.lastCorners());
             // A failure that may pass keeps the photo; after a commit it is handled above
-            boolean kept = !committed && !why.isDefinitive();
-            if (kept) {
-              captures.keepForRetry(file);
-              keptForRetry.add(file);
-            } else if (!committed) {
-              captures.done(file);
-            }
+            boolean kept = !committed && ledger.pageFailed(file, why.isDefinitive());
             problem =
                 kept ? BatchExitReport.Problem.PHOTO_KEPT : BatchExitReport.Problem.NOT_SCANNED;
             String reason =
@@ -1120,17 +1099,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
           }
           postState(msg, true, error || problem != null, problem);
         });
-  }
-
-  /**
-   * Keeps the fallback corners for the pages still waiting, should the process die (executor
-   * thread).
-   */
-  private void saveCorners() {
-    double[][] corners = pipeline.lastCorners();
-    if (corners == null || corners == savedCorners) return;
-    captures.saveCorners(corners);
-    savedCorners = corners;
   }
 
   /**
@@ -1217,40 +1185,21 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   }
 
   /**
-   * Rewrites the recovery journal: the documents of an earlier run still to recover, then the
-   * documents of this session not exported; records the open document and protects the pages of the
-   * session from automatic cleanup (executor thread). Once written, the photos that waited for it
-   * are deleted.
+   * Tells the ledger what the stack holds now, to rewrite the recovery journal (executor thread).
    */
   private void syncJournal() {
-    List<List<String>> all = new ArrayList<>(recoveryFailed);
+    List<List<String>> unexported = new ArrayList<>();
     for (BatchDocumentStack.Document<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> d :
         docs.unexportedDocuments()) {
-      all.add(scanIds(d));
+      unexported.add(scanIds(d));
     }
-    boolean saved = journal.save(all);
     BatchScanPipeline.Page open = docs.appendTargetLastPage();
-    journal.saveOpenPage(open == null ? null : open.scanId());
     List<String> session = new ArrayList<>();
     for (BatchDocumentStack.Document<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> d :
         docs.documents()) {
       session.addAll(scanIds(d));
     }
-    BatchSessionPages.protect(sessionToken, session);
-    if (saved) {
-      unjournaled.forEach(captures::done);
-      unjournaled.clear();
-    }
-  }
-
-  /** A page deleted on purpose takes its photo along, should it still wait for the journal. */
-  private void dropUnjournaled(String scanId) {
-    unjournaled.removeIf(
-        photo -> {
-          boolean gone = BatchCaptureStore.pageId(photo).equals(scanId);
-          if (gone) captures.done(photo);
-          return gone;
-        });
+    ledger.sync(unexported, open == null ? null : open.scanId(), session);
   }
 
   private static List<String> scanIds(
@@ -1260,104 +1209,15 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     return ids;
   }
 
-  /**
-   * Processes the captures an earlier process did not get to, and adds them to the journal's
-   * documents (executor thread, registry readable).
-   */
-  private BatchCaptureStore.Replay replayLeftovers(List<List<String>> pending) {
-    // Its own pipeline: the corners of old pages must not become this session's fallback
-    BatchScanPipeline replayer =
-        new BatchScanPipeline(appCtx, docQuadRunner, scansRepository, settings);
-    try {
-      return captures.replay(
-          pending,
-          journal.loadOpenPage(),
-          (entry, fallback) -> {
-            replayer.seedCorners(fallback);
-            try {
-              BatchScanPipeline.Page page = replayer.processPage(entry.photo(), entry.crop());
-              page.releaseBitmap();
-              return new BatchCaptureStore.Result(page.scanId(), false, replayer.lastCorners());
-            } catch (BatchScanPipeline.PipelineException e) {
-              Log.w(TAG, "Leftover capture failed", e);
-              return new BatchCaptureStore.Result(
-                  null, e.reason.isDefinitive(), replayer.lastCorners());
-            }
-          },
-          id -> RegistryCleaner.removeEntryAndFiles(appCtx, id),
-          (documents, openPage) -> {
-            if (!journal.save(documents)) return false;
-            journal.saveOpenPage(openPage);
-            return true;
-          });
-    } finally {
-      replayer.close();
-    }
-  }
-
-  /**
-   * Processes the captures and exports the documents an earlier run left behind (executor thread,
-   * first task). They are not put in this session's stack ("annule" cannot touch them); the failed
-   * ones stay in the journal for the next start.
-   */
+  /** First executor task: {@link BatchRecovery}, and its outcome as a message. */
   private void recoverPendingDocuments() {
-    List<List<String>> pending = journal.load();
-    CompletedScansRegistry registry = CompletedScansRegistry.get(appCtx);
-    int lost = 0;
-    int waiting;
-    // An unreadable registry cannot take new pages: the captures wait for a later start
-    if (registry.isReadable()) {
-      BatchCaptureStore.Replay replay = replayLeftovers(pending);
-      pending = replay.documents();
-      lost = replay.lost();
-      waiting = replay.waiting();
-    } else {
-      waiting = captures.defer(pending);
-    }
-    // Waiting captures have their own copy now; this session starts without a fallback
-    captures.clearCorners();
-    if (pending.isEmpty() && lost == 0 && waiting == 0) return;
-    // Registry unreadable or damaged: a page it does not list is unknown, not gone. Such documents
-    // stay in the journal for a later start.
-    final List<List<String>> unknown =
-        registry.isTrustworthy()
-            ? List.of()
-            : BatchExportJournal.withUnknownPages(pending, id -> registry.findById(id) != null);
-    List<List<String>> todo = new ArrayList<>(pending);
-    todo.removeAll(unknown);
-    // Keeps these in the journal, with the unknown ones
-    Consumer<List<List<String>>> keep =
-        stillPending -> {
-          recoveryFailed = new ArrayList<>(unknown);
-          recoveryFailed.addAll(stillPending);
-          syncJournal();
-        };
-    BatchExportJournal.Recovery r =
-        BatchExportJournal.<BatchScanPipeline.Page>recover(
-            todo,
-            id -> {
-              CompletedScan scan = registry.findById(id);
-              // Without its image the page is gone too: it would make every export of the
-              // document fail, at each start
-              return scan == null || !hasImage(scan)
-                  ? null
-                  : BatchScanPipeline.Page.fromPersisted(scan);
-            },
-            pages -> {
-              try {
-                pipeline.exportDocument(pages);
-                return true;
-              } catch (Throwable t) {
-                Log.w(TAG, "Recovery export failed", t);
-                return false;
-              }
-            },
-            // After each document: a kill mid-recovery must not export a document twice
-            keep);
-    keep.accept(r.remaining());
-    final int missing = r.missing() + lost;
-    // Documents held back because of unknown pages are not exported either
-    final int failed = r.remaining().size() + unknown.size();
+    BatchRecovery.Outcome r =
+        new BatchRecovery(
+                appCtx, docQuadRunner, scansRepository, settings, captures, ledger, pipeline)
+            .run(this::syncJournal);
+    final int failed = r.failed();
+    final int missing = r.missing();
+    final int waiting = r.waiting();
     if (r.recovered() == 0 && failed == 0 && missing == 0 && waiting == 0) return;
     List<String> lines = new ArrayList<>();
     if (r.recovered() > 0) {
@@ -1376,10 +1236,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     postState(String.join("\n", lines), false, failed > 0 || missing > 0 || waiting > 0, null);
   }
 
-  private static boolean hasImage(CompletedScan scan) {
-    return scan.filePath() != null && new File(scan.filePath()).isFile();
-  }
-
   private String reasonOrUnknown(@Nullable String reason) {
     return reason == null || reason.isBlank()
         ? appCtx.getString(R.string.batch_reason_unknown)
@@ -1391,7 +1247,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         () -> {
           String msg;
           boolean error = false;
-          keptForRetry.clear(); // a later "refais" may be about another page
+          ledger.forgetKept(); // a later "refais" may be about another page
           BatchDocumentStack.Undo<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> u =
               docs.undo();
           switch (u.kind()) {
@@ -1407,7 +1263,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
               // Before any file is deleted: a kill in between must neither lose the reopened
               // document nor report the deleted page as missing
               syncJournal();
-              dropUnjournaled(u.removed().scanId());
+              ledger.pageRemoved(u.removed().scanId());
               pipeline.undoPage(u.removed());
               // The previous document is open again: its export is redone when it closes
               boolean deleted = u.reopenedHandle() == null || pipeline.unexport(u.reopenedHandle());
