@@ -337,6 +337,10 @@ public final class BatchCaptureStore {
         insert(next, id, place, replaced);
         // Before the save: harmless if that fails, and nothing can be lost after it
         if (place.after() == null) markBefore(e, id, unfinished);
+        else if (replaced == null) {
+          // Later captures that follow the same page come after this one
+          redirect(place.after(), id, unfinished, e.photo().getName());
+        }
       }
       // Without the journal the page would be unknown once its photo is gone
       if (!save.test(next, open)) {
@@ -356,9 +360,6 @@ public final class BatchCaptureStore {
       if (replaced != null) {
         redirect(replaced, id, unfinished, null);
         deletePage.accept(replaced);
-      } else if (place.after() != null) {
-        // Later captures that follow the same page come after this one
-        redirect(place.after(), id, unfinished, e.photo().getName());
       }
       if (retaken != null) {
         String retakenId = pageId(retaken.photo());
@@ -484,7 +485,7 @@ public final class BatchCaptureStore {
     for (Map.Entry<String, Entry> m : unfinished.entrySet()) {
       Entry f = m.getValue();
       // Capture file names sort in capture order
-      if (later != null && f.photo().getName().compareTo(later) < 0) continue;
+      if (later != null && f.photo().getName().compareTo(later) <= 0) continue;
       boolean follows = from.equals(f.follows());
       boolean before = from.equals(f.before());
       if (!follows && !before) continue;

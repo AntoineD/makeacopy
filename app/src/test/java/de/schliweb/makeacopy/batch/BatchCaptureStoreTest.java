@@ -50,6 +50,7 @@ public class BatchCaptureStoreTest {
   private final List<double[][]> seeds = new ArrayList<>();
   private boolean saveFails;
   private int savesLeft = Integer.MAX_VALUE;
+  private String killAfterSaving; // a page name: the process dies once it is in the journal
   // Page ids come from the photo names as in the app; the tests name pages after the photo content
   private final Map<String, String> names = new HashMap<>();
   private final Map<String, String> ids = new HashMap<>();
@@ -124,11 +125,16 @@ public class BatchCaptureStoreTest {
               if (saveFails || savesLeft-- <= 0) return false;
               saved = named(d);
               savedOpen = open;
+              if (saved.stream().anyMatch(doc -> doc.contains(killAfterSaving))) {
+                throw new Kill();
+              }
               return true;
             });
     return new BatchCaptureStore.Replay(
         named(r.documents()), r.lost(), r.waiting(), named(r.held()));
   }
+
+  private static final class Kill extends RuntimeException {}
 
   private List<List<String>> named(List<List<String>> docs) {
     return docs.stream()
@@ -494,6 +500,37 @@ public class BatchCaptureStoreTest {
     assertEquals(
         List.of(List.of("a", "b", "c", "d", "e")), replay(r.documents(), null).documents());
     assertTrue(deleted.isEmpty());
+  }
+
+  @Test
+  public void killAfterTheSaveKeepsCapturesAfterTheSamePageInOrder() throws IOException {
+    File b = shotKept(Request.SUITE, "b", "a");
+    shotKept(Request.SUITE, "c", "a");
+    killAfterSaving = "b";
+    assertThrows(Kill.class, () -> replay(List.of(List.of("a")), null));
+    assertEquals(List.of(List.of("a", "b")), saved);
+    assertTrue(b.isFile());
+
+    killAfterSaving = null;
+    store = new BatchCaptureStore(b.getParentFile());
+    assertEquals(List.of(List.of("a", "b", "c")), replay(saved, null).documents());
+    assertEquals(List.of("b", "c"), processed);
+    assertTrue(store.leftovers().isEmpty());
+  }
+
+  @Test
+  public void failedSaveKeepsCapturesAfterTheSamePageInOrder() throws IOException {
+    shotKept(Request.SUITE, "b", "a");
+    shotKept(Request.SUITE, "c", "a");
+    savesLeft = 1; // the one after placing
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), null);
+    assertEquals(List.of(List.of("a")), r.documents());
+    assertEquals(2, r.waiting());
+    assertEquals(List.of(List.of("a")), r.held());
+
+    savesLeft = Integer.MAX_VALUE;
+    assertEquals(
+        List.of(List.of("a", "b", "c")), replay(r.documents(), null).documents());
   }
 
   @Test
