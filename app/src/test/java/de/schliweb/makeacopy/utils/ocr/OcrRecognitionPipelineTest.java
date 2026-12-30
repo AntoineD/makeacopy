@@ -14,7 +14,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import android.graphics.Bitmap;
 import android.graphics.RectF;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -73,13 +75,24 @@ public class OcrRecognitionPipelineTest {
 
   // ==================== recognizeBestRotation ====================
 
+  /** A bitmap of the Android stubs: enough to "rotate" without skipping the run. */
+  private static Bitmap stubBitmap() throws Exception {
+    Class<?> type = Class.forName("sun.misc.Unsafe");
+    Field field = type.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    return (Bitmap)
+        type.getMethod("allocateInstance", Class.class).invoke(field.get(null), Bitmap.class);
+  }
+
   @Test
-  public void recognizeBestRotation_reportsAFailureWhenNoOrientationGaveContent() {
+  public void recognizeBestRotation_failureAtTheCurrentOrientationIsRethrownAtOnce()
+      throws Exception {
+    Bitmap page = stubBitmap();
     int[] runs = {0};
     OCRHelper failing =
         new OCRHelper(null) {
           @Override
-          public OcrResultWords runOcrWithWords(android.graphics.Bitmap bitmap) {
+          public OcrResultWords runOcrWithWords(Bitmap bitmap) {
             runs[0]++;
             throw new OcrFailedException("run " + runs[0], null);
           }
@@ -89,8 +102,47 @@ public class OcrRecognitionPipelineTest {
             OCRHelper.OcrFailedException.class,
             () ->
                 OcrRecognitionPipeline.recognizeBestRotation(
-                    failing, null, new OcrRecognitionPipeline.Options(true), () -> false));
+                    failing, page, new OcrRecognitionPipeline.Options(true), () -> false));
     assertEquals("run 1", e.getMessage());
+    assertEquals(1, runs[0]);
+  }
+
+  /** The stub rotations give no bitmap, which tells them apart from the current orientation. */
+  private static OCRHelper failingWhenTurned(Bitmap page, OCRHelper.OcrResultWords upright) {
+    return new OCRHelper(null) {
+      @Override
+      public OcrResultWords runOcrWithWords(Bitmap bitmap) {
+        if (bitmap == page) return upright;
+        throw new OcrFailedException("turned", null);
+      }
+    };
+  }
+
+  @Test
+  public void recognizeBestRotation_toleratesAFailedRotationWhenThereIsContent() throws Exception {
+    Bitmap page = stubBitmap();
+    OCRHelper.OcrResultWords weak = result("abc", 10, 1);
+    OcrRecognitionPipeline.Outcome outcome =
+        OcrRecognitionPipeline.recognizeBestRotation(
+            failingWhenTurned(page, weak),
+            page,
+            new OcrRecognitionPipeline.Options(true),
+            () -> false);
+    assertEquals(0, outcome.best().extraRotation());
+  }
+
+  @Test
+  public void recognizeBestRotation_reportsAFailedRotationWhenNothingGaveContent()
+      throws Exception {
+    Bitmap page = stubBitmap();
+    assertThrows(
+        OCRHelper.OcrFailedException.class,
+        () ->
+            OcrRecognitionPipeline.recognizeBestRotation(
+                failingWhenTurned(page, result("", 0, 0)),
+                page,
+                new OcrRecognitionPipeline.Options(true),
+                () -> false));
   }
 
 }

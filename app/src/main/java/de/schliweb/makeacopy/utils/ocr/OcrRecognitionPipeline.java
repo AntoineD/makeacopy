@@ -69,8 +69,9 @@ public final class OcrRecognitionPipeline {
    *
    * @param cancelled checked before and after every OCR run
    * @throws CancelledException if {@code cancelled} reports {@code true}
-   * @throws OCRHelper.OcrFailedException if a run failed and no orientation gave content; a failed
-   *     run of one orientation does not discard the result of another
+   * @throws OCRHelper.OcrFailedException if the run at the current orientation failed (at once: a
+   *     passing error must not turn the page), or if another run failed and no orientation gave
+   *     content; a failed run of a rotation does not discard the result of another
    */
   public static Outcome recognizeBestRotation(
       OCRHelper helper, Bitmap src, Options options, BooleanSupplier cancelled) {
@@ -94,6 +95,7 @@ public final class OcrRecognitionPipeline {
       try {
         r = helper.runOcrWithWords(inputForOcr);
       } catch (OCRHelper.OcrFailedException e) {
+        if (extra == 0) throw e;
         Log.w(TAG, "OCR run failed (extraRot=" + extra + "), skipping attempt", e);
         if (failure == null) failure = e;
       }
