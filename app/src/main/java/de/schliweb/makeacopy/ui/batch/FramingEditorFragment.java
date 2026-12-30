@@ -11,6 +11,10 @@ package de.schliweb.makeacopy.ui.batch;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Matrix;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -24,6 +28,7 @@ import androidx.core.view.ViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.navigation.fragment.NavHostFragment;
 import dagger.hilt.android.AndroidEntryPoint;
+import de.schliweb.makeacopy.BuildConfig;
 import de.schliweb.makeacopy.R;
 import de.schliweb.makeacopy.batch.BatchCornerDetector;
 import de.schliweb.makeacopy.batch.BatchScanSettings;
@@ -94,6 +99,14 @@ public class FramingEditorFragment extends Fragment {
     view.findViewById(R.id.framing_cancel).setOnClickListener(v -> finish(OUTCOME_CANCEL));
     view.findViewById(R.id.framing_retake).setOnClickListener(v -> finish(OUTCOME_RETAKE));
     validateButton.setOnClickListener(v -> validate());
+    selectionView.setOnViewTransformChangedListener(this::syncImageWithOverlayTransform);
+    // A zoomed matrix depends on the view's size: computed again when that changes
+    imageView.addOnLayoutChangeListener(
+        (v, l, t, r, b, ol, ot, or, ob) -> {
+          if (selectionView != null && (r - l != or - ol || b - t != ob - ot)) {
+            selectionView.setOnViewTransformChangedListener(this::syncImageWithOverlayTransform);
+          }
+        });
 
     String path = getArguments() != null ? getArguments().getString(ARG_PATH) : null;
     captureFile = path != null ? new File(path) : null;
@@ -145,7 +158,42 @@ public class FramingEditorFragment extends Fragment {
     selectionView.setPreCroppedHint(false);
     // Known corners (or the default quad when detection failed): the view must not detect again.
     selectionView.setImageBitmapWithCorners(safe, corners);
+    // As the crop screen: the magnifier shows the photo under the dragged corner
+    selectionView.setMagnifierSourceView(imageView, null);
     validateButton.setEnabled(true);
+  }
+
+  /**
+   * Moves the photo with the overlay's pan and zoom. Mirrors {@code
+   * CropFragment#syncImageWithOverlayTransform}; keep in sync. The corners read from the overlay
+   * stay unzoomed, so {@link #validate} needs no change.
+   */
+  private void syncImageWithOverlayTransform(float scale, float tx, float ty, Matrix viewMatrix) {
+    ImageView image = imageView;
+    if (image == null) return;
+    boolean identity = Math.abs(scale - 1f) < 1e-4f && Math.abs(tx) < 1e-4f && Math.abs(ty) < 1e-4f;
+    Drawable d = image.getDrawable();
+    int vw = image.getWidth();
+    int vh = image.getHeight();
+    if (!BuildConfig.FEATURE_CROP_PAN_ZOOM || identity) {
+      if (image.getScaleType() != ImageView.ScaleType.FIT_CENTER) {
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setImageMatrix(new Matrix());
+      }
+      image.setClipBounds(null);
+      return;
+    }
+    if (d == null || d.getIntrinsicWidth() <= 0 || d.getIntrinsicHeight() <= 0) return;
+    if (vw <= 0 || vh <= 0) return;
+    image.setClipBounds(new Rect(0, 0, vw, vh)); // the zoomed photo must not cover the buttons
+    Matrix combined = new Matrix();
+    combined.setRectToRect(
+        new RectF(0, 0, d.getIntrinsicWidth(), d.getIntrinsicHeight()),
+        new RectF(0, 0, vw, vh),
+        Matrix.ScaleToFit.CENTER);
+    combined.postConcat(viewMatrix);
+    image.setScaleType(ImageView.ScaleType.MATRIX);
+    image.setImageMatrix(combined);
   }
 
   private void validate() {
@@ -194,7 +242,10 @@ public class FramingEditorFragment extends Fragment {
   public void onDestroyView() {
     if (executor != null) executor.shutdown();
     if (imageView != null) imageView.setImageDrawable(null);
-    if (selectionView != null) selectionView.setImageBitmap(null);
+    if (selectionView != null) {
+      selectionView.setOnViewTransformChangedListener(null);
+      selectionView.setImageBitmap(null);
+    }
     displayed = null;
     imageView = null;
     selectionView = null;

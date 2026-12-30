@@ -42,6 +42,7 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.inspector.WindowInspector;
 import android.widget.ImageView;
@@ -482,6 +483,86 @@ public class BatchScanFragmentInstrumentedTest {
     assertNotNull(settings.getFixedCorners());
     assertEquals(BatchScanSettings.CropMode.FIXED, settings.getCropMode());
     assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
+  }
+
+  @Test
+  public void zoomedFramingEditorMovesThePhotoAndStoresTheSameCorners() {
+    launch();
+    awaitCamera();
+
+    Point[] unzoomed = memorizeQuad(false);
+    Point[] zoomed = memorizeQuad(true);
+
+    for (int i = 0; i < 4; i++) {
+      assertEquals(unzoomed[i].x, zoomed[i].x, 1e-6);
+      assertEquals(unzoomed[i].y, zoomed[i].y, 1e-6);
+    }
+  }
+
+  /** Memorizes the default quad through the editor, after a double tap zoom if asked to. */
+  private Point[] memorizeQuad(boolean zoom) {
+    press(R.id.batch_button_settings);
+    onView(withId(R.id.batch_btn_memorize)).inRoot(isDialog()).perform(scrollTo(), click());
+    eventually(
+        () -> {
+          Fragment f = current();
+          assertTrue(f instanceof FramingEditorFragment && f.isResumed());
+          assertTrue(onMain(() -> f.requireView().findViewById(R.id.framing_validate).isEnabled()));
+        });
+    Fragment editor = current();
+    onMain(
+        () -> {
+          View root = editor.requireView();
+          ImageView image = root.findViewById(R.id.framing_image);
+          TrapezoidSelectionView selection = root.findViewById(R.id.framing_selection);
+          selection.setImageBitmapWithCorners(
+              ((BitmapDrawable) image.getDrawable()).getBitmap(), null);
+          if (zoom) {
+            doubleTap(selection, selection.getWidth() / 2f, selection.getHeight() / 2f);
+          }
+          return null;
+        });
+    if (zoom) {
+      eventually(
+          () ->
+              onMain(
+                  () -> {
+                    View root = editor.requireView();
+                    ImageView image = root.findViewById(R.id.framing_image);
+                    TrapezoidSelectionView selection = root.findViewById(R.id.framing_selection);
+                    assertFalse(selection.isViewTransformIdentity());
+                    assertEquals(ImageView.ScaleType.MATRIX, image.getScaleType());
+                    float[] m = new float[9];
+                    image.getImageMatrix().getValues(m);
+                    Bitmap bmp = ((BitmapDrawable) image.getDrawable()).getBitmap();
+                    float fit =
+                        Math.min(
+                            image.getWidth() / (float) bmp.getWidth(),
+                            image.getHeight() / (float) bmp.getHeight());
+                    assertEquals(
+                        fit * selection.getViewScale(), m[android.graphics.Matrix.MSCALE_X], 0.01f);
+                    return null;
+                  }));
+    }
+    onMain(() -> editor.requireView().findViewById(R.id.framing_validate).performClick());
+    eventually(() -> assertTrue(current() instanceof BatchScanFragment));
+    awaitCamera();
+    double[][] stored = settings.getFixedCorners();
+    Point[] points = new Point[4];
+    for (int i = 0; i < 4; i++) points[i] = new Point(stored[i][0], stored[i][1]);
+    return points;
+  }
+
+  private static void doubleTap(View view, float x, float y) {
+    long t = android.os.SystemClock.uptimeMillis();
+    for (int i = 0; i < 2; i++) {
+      long down = t + i * 100;
+      for (int[] step : new int[][] {{MotionEvent.ACTION_DOWN, 0}, {MotionEvent.ACTION_UP, 30}}) {
+        MotionEvent e = MotionEvent.obtain(down, down + step[1], step[0], x, y, 0);
+        view.dispatchTouchEvent(e);
+        e.recycle();
+      }
+    }
   }
 
   // ---- failures ----
