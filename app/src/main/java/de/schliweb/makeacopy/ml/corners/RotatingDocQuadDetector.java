@@ -94,6 +94,7 @@ public final class RotatingDocQuadDetector implements CornerDetector {
     double bestConf = conf0;
     int bestAngle = 0;
     int passes = 1;
+    boolean failed = d0.isError();
     Bitmap small = null;
     try {
       float scale = Math.min(1f, MAX_ROTATION_EDGE / (float) Math.max(srcW, srcH));
@@ -111,6 +112,7 @@ public final class RotatingDocQuadDetector implements CornerDetector {
         } finally {
           rotated.recycle();
         }
+        failed |= r == null;
         if (r == null || r.cornersOriginal() == null) continue;
         double[][] quad =
             mapBack(
@@ -129,6 +131,7 @@ public final class RotatingDocQuadDetector implements CornerDetector {
         if (bestConf >= EARLY_EXIT_CONFIDENCE) break;
       }
     } catch (Throwable t) {
+      failed = true;
       Log.w(TAG, "rotated passes failed, keeping unrotated result: " + t);
     } finally {
       if (small != null && small != src) small.recycle();
@@ -144,7 +147,7 @@ public final class RotatingDocQuadDetector implements CornerDetector {
             bestConf,
             passes,
             SystemClock.uptimeMillis() - t0));
-    if (bestQuad == null || !acceptsRotated(conf0, bestConf)) return d0;
+    if (bestQuad == null || !acceptsRotated(conf0, bestConf)) return failed ? d0.asError() : d0;
     return DetectionResult.successDebug(
             Source.DOCQUAD, bestQuad, "CORNERS_ROT" + bestAngle, null, null)
         .withConfidence(bestConf);

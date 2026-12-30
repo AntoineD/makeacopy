@@ -73,6 +73,23 @@ public final class DetectionResult {
         confidence);
   }
 
+  private static final String ERROR = "ERROR";
+
+  /** A failure to run the detection, as opposed to finding nothing. */
+  public static DetectionResult error(Source source) {
+    return fail(source).asError();
+  }
+
+  /** Copy marked as coming from a detection that failed to run, at least in part. */
+  public DetectionResult asError() {
+    return new DetectionResult(
+        success, source, cornersOriginalTLTRBRBL, ERROR, penaltyMask, penaltyCorners, confidence);
+  }
+
+  public boolean isError() {
+    return ERROR.equals(chosenSource);
+  }
+
   public static DetectionResult fail(Source source) {
     return new DetectionResult(false, source, null, null, null, null, null);
   }

@@ -10,6 +10,8 @@
 package de.schliweb.makeacopy.batch;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import de.schliweb.makeacopy.ml.corners.DetectionResult;
@@ -45,5 +47,23 @@ public class BatchCornerDetectorTest {
   @Test
   public void unknownConfidenceIsNotUnsure() {
     assertFalse(BatchCornerDetector.isUnsure(withConfidence(null)));
+  }
+
+  @Test
+  public void nothingFoundIsNotAFailure() throws Exception {
+    assertNull(BatchCornerDetector.nothing(DetectionResult.fail(Source.DOCQUAD)));
+    assertNull(BatchCornerDetector.nothing(withConfidence(0.0)));
+  }
+
+  @Test
+  public void failedRunIsAFailureAlsoWithAWeakResult() {
+    DetectionResult weak = withConfidence(0.0).asError();
+    assertTrue(weak.success);
+    assertTrue(BatchCornerDetector.isUnsure(weak));
+    for (DetectionResult r : new DetectionResult[] {weak, DetectionResult.error(Source.DOCQUAD)}) {
+      assertThrows(
+          BatchCornerDetector.DetectionFailedException.class,
+          () -> BatchCornerDetector.nothing(r));
+    }
   }
 }

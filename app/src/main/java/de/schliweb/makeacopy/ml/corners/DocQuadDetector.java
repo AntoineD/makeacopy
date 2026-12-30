@@ -83,7 +83,8 @@ public final class DocQuadDetector implements CornerDetector {
   /** Validates a postprocessing result and converts it into the product-facing result. */
   DetectionResult toDetectionResult(@Nullable DocQuadPostprocessor.Result r, int srcW, int srcH) {
     try {
-      if (r == null || r.chosenQuadOriginal() == null || r.chosenQuadOriginal().length != 4)
+      if (r == null) return DetectionResult.error(Source.DOCQUAD); // inference failed
+      if (r.chosenQuadOriginal() == null || r.chosenQuadOriginal().length != 4)
         return DetectionResult.fail(Source.DOCQUAD);
       if (BuildConfig.FEATURE_FRAMING_LOGGING) {
         long now = SystemClock.uptimeMillis();
@@ -129,7 +130,7 @@ public final class DocQuadDetector implements CornerDetector {
               r.penaltyCorners())
           .withConfidence(r.cornerConfidence());
     } catch (Throwable t) {
-      return DetectionResult.fail(Source.DOCQUAD);
+      return DetectionResult.error(Source.DOCQUAD);
     }
   }
 

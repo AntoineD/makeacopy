@@ -549,12 +549,21 @@ public final class BatchScanPipeline {
       if (fixed == null) throw new PipelineException("no fixed framing stored", Reason.NO_FRAMING);
       return new ResolvedCorners(BatchScanSettings.denormalize(fixed, w, h), CornersSource.FIXED);
     }
-    Point[] detected = detector.detect(source, prescaled != null ? prescaled : source, scale, det);
+    Point[] detected = null;
+    boolean failed = false;
+    try {
+      detected = detector.detect(source, prescaled != null ? prescaled : source, scale, det);
+    } catch (BatchCornerDetector.DetectionFailedException e) {
+      Log.w(TAG, "corner detection failed", e);
+      failed = true;
+    }
     if (detected != null) {
       lastCornersNormalized = BatchScanSettings.normalize(detected, w, h);
       return new ResolvedCorners(detected, CornersSource.DETECTED);
     }
     if (lastCornersNormalized == null) {
+      // Not "no document", which would delete the photo: another try may succeed
+      if (failed) throw new PipelineException("corner detection failed", Reason.OTHER);
       throw new PipelineException("no document found", Reason.NO_DOCUMENT);
     }
     return new ResolvedCorners(

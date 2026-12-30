@@ -43,6 +43,13 @@ public final class BatchCornerDetector {
    */
   static final double MIN_CONFIDENCE = 0.1;
 
+  /** The detection could not run, which says nothing about the picture. */
+  public static final class DetectionFailedException extends Exception {
+    DetectionFailedException(Throwable cause) {
+      super("corner detection failed", cause);
+    }
+  }
+
   /** Optional per-stage timings (ms) filled by {@link #detect(Bitmap, Bitmap, float, Timings)}. */
   public static final class Timings {
     public long docQuadMs;
@@ -97,10 +104,12 @@ public final class BatchCornerDetector {
    *     scale} is 1)
    * @param scale {@code prescaled} size / {@code full} size, see {@link ImageOps#detectionScale}
    * @param t receives the stage durations, if not {@code null}
+   * @throws DetectionFailedException if no corners were obtained because the detection failed
    */
   @Nullable
   public Point[] detect(
-      @NonNull Bitmap full, @NonNull Bitmap prescaled, float scale, @Nullable Timings t) {
+      @NonNull Bitmap full, @NonNull Bitmap prescaled, float scale, @Nullable Timings t)
+      throws DetectionFailedException {
     try {
       int w = full.getWidth();
       int h = full.getHeight();
@@ -111,18 +120,18 @@ public final class BatchCornerDetector {
       } finally {
         if (t != null) t.docQuadMs = SystemClock.elapsedRealtime() - t0;
       }
-      if (r == null || !r.success) return null;
-      if (isUnsure(r)) {
+      if (r == null) return null;
+      if (!r.success || isUnsure(r)) {
         Log.i(TAG, "detection ignored, confidence " + r.confidence);
-        return null;
+        return nothing(r);
       }
       Point[] corners = TrapezoidSelectionView.pointsFromDetectionResult(r);
-      if (corners == null) return null;
+      if (corners == null) return nothing(r);
       TrapezoidSelectionView.scaleImageQuadToOriginal(corners, scale);
       TrapezoidSelectionView.clampImageQuadToBounds(corners, w, h);
       if (!TrapezoidSelectionView.isValidImageQuad(corners, w, h)) {
         Log.w(TAG, "Detected quad is invalid or degenerate");
-        return null;
+        return nothing(r);
       }
       if (BuildConfig.FEATURE_CORNER_REFINEMENT) {
         long t1 = SystemClock.elapsedRealtime();
@@ -133,9 +142,18 @@ public final class BatchCornerDetector {
         }
       }
       return corners;
+    } catch (DetectionFailedException e) {
+      throw e;
     } catch (Throwable e) {
       Log.w(TAG, "detection failed", e);
-      return null;
+      throw new DetectionFailedException(e);
     }
+  }
+
+  /** No corners: nothing found, unless a part of the detection did not run. */
+  @Nullable
+  static Point[] nothing(@NonNull DetectionResult r) throws DetectionFailedException {
+    if (r.isError()) throw new DetectionFailedException(null);
+    return null;
   }
 }

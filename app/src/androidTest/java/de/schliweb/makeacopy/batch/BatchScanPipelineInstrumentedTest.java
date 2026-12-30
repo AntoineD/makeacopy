@@ -175,6 +175,15 @@ public class BatchScanPipelineInstrumentedTest {
   }
 
   @Test
+  public void failedDetectionIsNotReportedAsNoDocument() throws Exception {
+    // The pipeline has no model runner: the inference throws
+    assertProcessingFails(
+        capture(RED, false),
+        new BatchScanSettings.CropSpec(BatchScanSettings.CropMode.AUTO, null),
+        BatchScanPipeline.Reason.OTHER);
+  }
+
+  @Test
   public void undoPageRemovesEntryAndFiles() throws Exception {
     BatchScanPipeline.Page page = page(RED);
     File stored = new File(registry.findById(page.scanId()).filePath());
@@ -614,11 +623,11 @@ public class BatchScanPipelineInstrumentedTest {
   }
 
   @Test
-  public void autoModeWithoutDetectionFails() throws Exception {
-    // without a runner every detection fails
-    Detections detections = useAutoPipeline(null);
+  public void autoModeWithoutDocumentFails() throws Exception {
+    // The model runs and finds nothing; a detection that cannot run is another reason
+    Detections detections = useAutoPipeline(realRunner());
 
-    assertProcessingFails(capture(RED, false), BatchScanPipeline.Reason.NO_DOCUMENT);
+    assertProcessingFails(uniformCapture(), BatchScanPipeline.Reason.NO_DOCUMENT);
 
     assertTrue(detections.sources.isEmpty());
   }
