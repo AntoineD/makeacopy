@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Saves preference files, empties them, and puts their former content back. */
-final class PrefsSnapshot {
+public final class PrefsSnapshot {
 
   private final Context context;
   private final Map<String, Map<String, ?>> saved = new HashMap<>();
@@ -26,7 +26,7 @@ final class PrefsSnapshot {
   }
 
   /** Snapshots and clears the given preference files, so that tests start from the defaults. */
-  static PrefsSnapshot takeAndClear(Context context, String... files) {
+  public static PrefsSnapshot takeAndClear(Context context, String... files) {
     PrefsSnapshot s = new PrefsSnapshot(context);
     for (String file : files) {
       SharedPreferences prefs = context.getSharedPreferences(file, Context.MODE_PRIVATE);
@@ -37,7 +37,7 @@ final class PrefsSnapshot {
   }
 
   @SuppressWarnings("unchecked")
-  void restore() {
+  public void restore() {
     for (Map.Entry<String, Map<String, ?>> file : saved.entrySet()) {
       SharedPreferences.Editor editor =
           context.getSharedPreferences(file.getKey(), Context.MODE_PRIVATE).edit().clear();

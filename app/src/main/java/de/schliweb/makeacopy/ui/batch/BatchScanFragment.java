@@ -40,6 +40,7 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
+import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AlertDialog;
 import androidx.camera.camera2.interop.Camera2Interop;
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
@@ -985,6 +986,17 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
   @Override
   public void onCommand(VoiceCommand command) {
     if (isAdded() && previewView != null) handleCommand(command);
+  }
+
+  @VisibleForTesting
+  boolean isCameraReadyForTest() {
+    return imageCapture != null;
+  }
+
+  /** So that what the microphone hears cannot influence a test. */
+  @VisibleForTesting
+  void stopVoiceForTest() {
+    if (voice != null) voice.stop();
   }
 
   private void handleCommand(VoiceCommand command) {
