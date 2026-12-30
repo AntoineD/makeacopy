@@ -28,6 +28,12 @@
     <string name="batch_capture_busy">Capture not possible right now</string>
     <string name="batch_format_pdf">PDF</string>
     <string name="batch_last_failed_kept">Failed (%1$s) — previous page kept</string>
+    <string name="batch_photo_kept">Photo kept: it will be tried again the next time batch scan is opened, no need to scan the page again</string>
+    <string name="batch_photo_added_later">Photo kept: it will be added the next time batch scan is opened</string>
+    <string name="batch_page_not_scanned">The page was not scanned</string>
+    <string name="batch_left_not_scanned">Pages not scanned: %1$d</string>
+    <string name="batch_left_kept">Photos kept for next time: %1$d</string>
+    <string name="batch_left_to_check">Pages to check: %1$d</string>
     <string name="batch_model_missing">Voice model not included in this build</string>
     <string name="batch_framing_title">Adjust framing</string>
     <string name="batch_framing_hint">Drag the corners onto the page edges, then validate</string>

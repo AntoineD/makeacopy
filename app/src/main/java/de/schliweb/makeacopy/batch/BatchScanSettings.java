@@ -14,6 +14,8 @@ import android.content.SharedPreferences;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import de.schliweb.makeacopy.settings.SettingsCatalog;
+import de.schliweb.makeacopy.ui.crop.CropAspectRatio;
+import de.schliweb.makeacopy.ui.crop.CropPrefsHelper;
 import de.schliweb.makeacopy.utils.geom.Point;
 
 /** Settings of the voice batch scan mode (prefs file {@code voice_batch}). */
@@ -33,12 +35,26 @@ public final class BatchScanSettings {
   }
 
   /**
+   * The aspect ratio chosen on the crop screen.
+   *
+   * @param original "original" was chosen: the legacy heuristic runs
+   * @param ratio short/long side to warp to, or {@code null} to estimate it
+   */
+  public record Aspect(boolean original, @Nullable Double ratio) {}
+
+  /**
    * The crop settings of one page, as they were when it was captured.
    *
    * @param fixedCorners normalized corners for {@link CropMode#FIXED}, {@code null} if none were
    *     memorized (or in AUTO mode)
+   * @param aspect {@code null} if it was not recorded: the one in force when processing applies
    */
-  public record CropSpec(CropMode mode, @Nullable double[][] fixedCorners) {}
+  public record CropSpec(
+      CropMode mode, @Nullable double[][] fixedCorners, @Nullable Aspect aspect) {
+    public CropSpec(CropMode mode, @Nullable double[][] fixedCorners) {
+      this(mode, fixedCorners, null);
+    }
+  }
 
   private static final String PREFS = SettingsCatalog.PREFS_VOICE_BATCH;
   private static final String KEY_CROP_MODE = "crop_mode";
@@ -49,10 +65,12 @@ public final class BatchScanSettings {
   /** Zoom ratios closer than this frame the same picture. */
   private static final float ZOOM_TOLERANCE = 0.05f;
 
+  private final Context app;
   private final SharedPreferences prefs;
 
   public BatchScanSettings(Context ctx) {
-    prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    app = ctx.getApplicationContext();
+    prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
   }
 
   /** The stored mode; {@link CropMode#AUTO} instead of FIXED while no framing is memorized. */
@@ -73,7 +91,14 @@ public final class BatchScanSettings {
   @NonNull
   public CropSpec currentCropSpec() {
     CropMode mode = getCropMode();
-    return new CropSpec(mode, mode == CropMode.FIXED ? getFixedCorners() : null);
+    return new CropSpec(mode, mode == CropMode.FIXED ? getFixedCorners() : null, currentAspect());
+  }
+
+  /** The aspect ratio in force on the crop screen. */
+  @NonNull
+  public Aspect currentAspect() {
+    boolean original = CropPrefsHelper.getLastAspect(app) == CropAspectRatio.ORIGINAL;
+    return new Aspect(original, original ? null : CropPrefsHelper.resolveActiveRatio(app));
   }
 
   public JpegMultiPage getJpegMultiPage() {

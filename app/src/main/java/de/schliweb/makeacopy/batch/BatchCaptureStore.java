@@ -28,8 +28,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 
 /**
@@ -108,9 +108,16 @@ public final class BatchCaptureStore {
     return UUID.nameUUIDFromBytes(photo.getName().getBytes(StandardCharsets.UTF_8)).toString();
   }
 
-  /** A new, empty, live capture file; names sort in capture order. */
+  /**
+   * A new, empty, live capture file with what is needed to process it; names sort in capture order.
+   * The sidecar is written first: a photo must never be without it.
+   *
+   * @throws IOException if either cannot be written; nothing is left then
+   */
   @NonNull
-  public File create() throws IOException {
+  public File create(
+      @NonNull BatchDocumentStack.Request request, @NonNull BatchScanSettings.CropSpec crop)
+      throws IOException {
     if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
     File file =
         new File(
@@ -122,19 +129,14 @@ public final class BatchCaptureStore {
                 COUNTER.getAndIncrement(),
                 PHOTO));
     LIVE.add(file.getAbsolutePath()); // before it exists, so that it never looks left over
-    if (!file.createNewFile()) throw new IOException("capture file exists: " + file);
+    try {
+      store(new Entry(file, request, crop, 0, null));
+      if (!file.createNewFile()) throw new IOException("capture file exists: " + file);
+    } catch (IOException | RuntimeException e) {
+      done(file);
+      throw e;
+    }
     return file;
-  }
-
-  /**
-   * Records what is needed to process the capture. Never throws: without it the page is still
-   * processed from memory.
-   */
-  public void queued(
-      @NonNull File photo,
-      @NonNull BatchDocumentStack.Request request,
-      @NonNull BatchScanSettings.CropSpec crop) {
-    write(new Entry(photo, request, crop, 0, null));
   }
 
   /** Records that the processing of a leftover is about to start. @return the updated entry */
@@ -153,14 +155,23 @@ public final class BatchCaptureStore {
     LIVE.remove(photo.getAbsolutePath()); // last: not live implies the files are gone
   }
 
-  /** Forgets that this process created the capture, as a process death does (for tests). */
+  /**
+   * Gives up a capture of this process without deleting it: the next start of the batch screen
+   * processes it like a leftover. Only for a capture whose photo is completely written.
+   */
+  public void keepForRetry(@NonNull File photo) {
+    forgetLive(photo);
+  }
+
+  /** Forgets that this process created the capture, as a process death does. */
   static void forgetLive(@NonNull File photo) {
     LIVE.remove(photo.getAbsolutePath());
   }
 
   /**
-   * The captures of earlier processes, in capture order. Deletes what is incomplete: photos without
-   * sidecar (never queued) and sidecars without photo (already processed).
+   * The captures no longer live, in capture order. Deletes what is incomplete: empty photos
+   * (nothing was shot) and sidecars without photo (already processed). A photo without sidecar is
+   * set aside.
    */
   @NonNull
   public List<Entry> leftovers() {
@@ -173,10 +184,16 @@ public final class BatchCaptureStore {
       if (end < 0) continue;
       File photo = new File(dir, name.substring(0, end + PHOTO.length()));
       if (LIVE.contains(photo.getAbsolutePath())) continue;
-      File sidecar = sidecar(photo);
-      if (name.endsWith(TMP) || !photo.isFile() || !sidecar.isFile()) {
+      if (name.endsWith(TMP) || !photo.isFile()) {
         delete(new File(dir, name));
-      } else if (name.equals(photo.getName())) {
+      } else if (!name.equals(photo.getName())) {
+        continue; // the sidecar goes with its photo
+      } else if (photo.length() == 0) {
+        delete(sidecar(photo));
+        delete(photo);
+      } else if (!sidecar(photo).isFile()) {
+        setAside(photo);
+      } else {
         entries.add(read(photo));
       }
     }
@@ -190,14 +207,16 @@ public final class BatchCaptureStore {
    * been meant to add a page; a duplicate can be deleted by hand, a deleted good page is lost.
    *
    * <p>A capture whose page is in the journal already is only deleted. A failure that may pass
-   * stops the replay: that capture and all later ones stay, so that the pages keep their order.
+   * stops the replay: that capture and all later ones stay, so that the pages keep their order. So
+   * does a failed save, which leaves the documents as they were before that capture.
    *
    * @param documents the journal
    * @param openPageId a page of the document that was open, to which "suite" may still append; it
    *     is the open one only if it is the last and contains this id
    * @param process makes a page of a capture, with the given corners as fallback (or {@code null})
    * @param deletePage deletes a page replaced by a retake
-   * @param save persists the documents and the open page, after each capture
+   * @param save persists the documents and the open page, after each capture; false if the
+   *     documents could not be written
    */
   @NonNull
   public Replay replay(
@@ -205,7 +224,7 @@ public final class BatchCaptureStore {
       @Nullable String openPageId,
       @NonNull BiFunction<Entry, double[][], Result> process,
       @NonNull Consumer<String> deletePage,
-      @NonNull BiConsumer<List<List<String>>, String> save) {
+      @NonNull BiPredicate<List<List<String>>, String> save) {
     List<Entry> entries = uncommitted(documents);
     if (entries.isEmpty()) return new Replay(documents, 0, 0);
     List<List<String>> others = BatchExportJournal.sanitize(documents);
@@ -248,30 +267,43 @@ public final class BatchCaptureStore {
           Log.w(TAG, "leftover capture failed", ex);
         }
         if (id == null && !definitive && e.attempts() < MAX_ATTEMPTS) {
-          List<Entry> waiting = entries.subList(i, entries.size());
-          waiting.set(0, e); // with its counted attempt
-          keepFallback(waiting, corners);
-          return new Replay(result, lost, waiting.size());
+          return stop(result, lost, entries.subList(i, entries.size()), e, corners);
         }
       }
       String replaced = null;
       if (id == null) {
         stack.fail(kind);
-        lost++;
       } else {
         replaced = stack.commit(kind, id).replaced();
         lastPageReplayed = true;
       }
-      result = new ArrayList<>(others);
+      List<List<String>> next = new ArrayList<>(others);
       for (BatchDocumentStack.Document<String, Object> d : stack.unexportedDocuments()) {
-        result.add(d.pages());
+        next.add(d.pages());
       }
-      save.accept(result, stack.appendTargetLastPage());
+      // Without the journal the page would be unknown once its photo is gone
+      if (!save.test(next, stack.appendTargetLastPage())) {
+        return stop(result, lost, entries.subList(i, entries.size()), e, corners);
+      }
+      result = next;
+      if (id == null) lost++;
       if (replaced != null) deletePage.accept(replaced);
       if (id == null && !definitive) setAside(e.photo());
       else done(e.photo());
     }
     return new Replay(result, lost, 0);
+  }
+
+  /** Ends a replay early: {@code waiting}, headed by {@code first}, stays for a later start. */
+  private Replay stop(
+      List<List<String>> documents,
+      int lost,
+      List<Entry> waiting,
+      Entry first,
+      @Nullable double[][] corners) {
+    waiting.set(0, first); // with its counted attempt
+    keepFallback(waiting, corners);
+    return new Replay(documents, lost, waiting.size());
   }
 
   /**
@@ -316,14 +348,14 @@ public final class BatchCaptureStore {
   private void setAside(File photo) {
     File aside = new File(dir, SET_ASIDE);
     // The photo first: a kill in between leaves a sidecar alone, which is only tidied up. The other
-    // way round, the photo would be deleted as never queued.
+    // way round, the photo would lose what is needed to process it.
     if ((!aside.isDirectory() && !aside.mkdirs())
         || !photo.renameTo(new File(aside, photo.getName()))) {
       Log.w(TAG, "cannot set aside " + photo);
       return;
     }
     File sidecar = sidecar(photo);
-    if (!sidecar.renameTo(new File(aside, sidecar.getName()))) {
+    if (sidecar.isFile() && !sidecar.renameTo(new File(aside, sidecar.getName()))) {
       Log.w(TAG, "cannot set aside " + sidecar);
     }
   }
@@ -390,19 +422,31 @@ public final class BatchCaptureStore {
     return new File(photo.getPath() + SIDECAR);
   }
 
+  /** Rewrites a sidecar; only logs a failure, the former one stays. */
   private void write(Entry e) {
     try {
-      JsonObject json = new JsonObject();
-      json.addProperty("request", e.request().name());
-      json.addProperty("mode", e.crop().mode().name());
-      double[][] corners = e.crop().fixedCorners();
-      if (corners != null) json.add("corners", toJson(corners));
-      json.addProperty("attempts", e.attempts());
-      if (e.fallback() != null) json.add("fallback", toJson(e.fallback()));
-      writeAtomically(sidecar(e.photo()), json.toString());
+      store(e);
     } catch (Throwable t) {
       Log.w(TAG, "cannot write capture sidecar", t);
     }
+  }
+
+  private void store(Entry e) throws IOException {
+    JsonObject json = new JsonObject();
+    json.addProperty("request", e.request().name());
+    json.addProperty("mode", e.crop().mode().name());
+    double[][] corners = e.crop().fixedCorners();
+    if (corners != null) json.add("corners", toJson(corners));
+    BatchScanSettings.Aspect aspect = e.crop().aspect();
+    if (aspect != null) {
+      JsonObject a = new JsonObject();
+      a.addProperty("original", aspect.original());
+      if (aspect.ratio() != null) a.addProperty("ratio", aspect.ratio());
+      json.add("aspect", a);
+    }
+    json.addProperty("attempts", e.attempts());
+    if (e.fallback() != null) json.add("fallback", toJson(e.fallback()));
+    writeAtomically(sidecar(e.photo()), json.toString());
   }
 
   /** The entry of a sidecar; an unreadable one is returned at the limit, to be set aside. */
@@ -417,7 +461,9 @@ public final class BatchCaptureStore {
           photo,
           BatchDocumentStack.Request.valueOf(json.get("request").getAsString()),
           new BatchScanSettings.CropSpec(
-              BatchScanSettings.CropMode.valueOf(json.get("mode").getAsString()), corners),
+              BatchScanSettings.CropMode.valueOf(json.get("mode").getAsString()),
+              corners,
+              readAspect(json)),
           json.get("attempts").getAsInt(),
           json.has("fallback") ? fromJson(json.getAsJsonArray("fallback")) : null);
     } catch (Exception e) {
@@ -429,6 +475,15 @@ public final class BatchCaptureStore {
           MAX_ATTEMPTS,
           null);
     }
+  }
+
+  /** {@code null} for a sidecar written before the aspect ratio was recorded. */
+  @Nullable
+  private static BatchScanSettings.Aspect readAspect(JsonObject json) {
+    if (!json.has("aspect")) return null;
+    JsonObject a = json.getAsJsonObject("aspect");
+    return new BatchScanSettings.Aspect(
+        a.get("original").getAsBoolean(), a.has("ratio") ? a.get("ratio").getAsDouble() : null);
   }
 
   private static void delete(File file) {

@@ -175,6 +175,18 @@ public class BatchScanPipelineInstrumentedTest {
   }
 
   @Test
+  public void aspectRatioOfTheCaptureIsUsedThoughChangedSince() throws Exception {
+    CropPrefsHelper.setLastAspect(context, CropAspectRatio.LEGAL);
+    BatchScanSettings.CropSpec crop = settings.currentCropSpec();
+    CropPrefsHelper.setLastAspect(context, CropAspectRatio.AUTO);
+
+    BatchScanPipeline.Page page = pipeline.processPage(capture(RED, false), crop);
+
+    CompletedScan scan = registry.findById(page.scanId());
+    assertEquals(8.5 / 14, scan.widthPx() / (double) scan.heightPx(), .01);
+  }
+
+  @Test
   public void fixedModeWithoutFramingFails() throws Exception {
     // The settings no longer give this, but a photo queued by an earlier version can carry it
     BatchScanSettings.CropSpec crop =

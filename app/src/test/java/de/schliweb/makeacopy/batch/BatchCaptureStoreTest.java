@@ -13,9 +13,12 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
 
 import de.schliweb.makeacopy.batch.BatchDocumentStack.Request;
+import de.schliweb.makeacopy.batch.BatchScanSettings.Aspect;
 import de.schliweb.makeacopy.batch.BatchScanSettings.CropMode;
 import de.schliweb.makeacopy.batch.BatchScanSettings.CropSpec;
 import java.io.File;
@@ -42,6 +45,7 @@ public class BatchCaptureStoreTest {
   private String savedOpen;
   private final List<String> processed = new ArrayList<>();
   private final List<double[][]> seeds = new ArrayList<>();
+  private boolean saveFails;
 
   @Before
   public void setUp() {
@@ -50,10 +54,15 @@ public class BatchCaptureStoreTest {
 
   /** A capture queued by a process that died. */
   private File leftover(Request request, String pageId) throws IOException {
-    File f = store.create();
-    Files.write(f.toPath(), pageId.getBytes(StandardCharsets.UTF_8));
-    store.queued(f, request, AUTO);
+    File f = shot(request, AUTO, pageId);
     BatchCaptureStore.forgetLive(f);
+    return f;
+  }
+
+  /** A live capture with its picture. */
+  private File shot(Request request, CropSpec crop, String content) throws IOException {
+    File f = store.create(request, crop);
+    Files.write(f.toPath(), content.getBytes(StandardCharsets.UTF_8));
     return f;
   }
 
@@ -84,8 +93,10 @@ public class BatchCaptureStoreTest {
         },
         deleted::add,
         (d, open) -> {
+          if (saveFails) return false;
           saved = d;
           savedOpen = open;
+          return true;
         });
   }
 
@@ -99,8 +110,7 @@ public class BatchCaptureStoreTest {
 
   @Test
   public void liveCapturesAreNotLeftOver() throws IOException {
-    File f = store.create();
-    store.queued(f, Request.SCAN, AUTO);
+    File f = shot(Request.SCAN, AUTO, "a");
     assertTrue(store.leftovers().isEmpty());
     assertTrue(f.isFile());
     store.done(f);
@@ -111,10 +121,8 @@ public class BatchCaptureStoreTest {
   @Test
   public void leftoversKeepOrderRequestAndCrop() throws IOException {
     double[][] corners = {{0.1, 0.2}, {0.9, 0.2}, {0.9, 0.8}, {0.1, 0.8}};
-    File first = store.create();
-    File second = store.create();
-    store.queued(first, Request.SUITE, new CropSpec(CropMode.FIXED, corners));
-    store.queued(second, Request.REFAIS, AUTO);
+    File first = shot(Request.SUITE, new CropSpec(CropMode.FIXED, corners), "a");
+    File second = shot(Request.REFAIS, AUTO, "b");
     BatchCaptureStore.forgetLive(second);
     BatchCaptureStore.forgetLive(first);
 
@@ -132,13 +140,108 @@ public class BatchCaptureStoreTest {
   }
 
   @Test
-  public void incompleteCapturesAreDeleted() throws IOException {
-    File photoOnly = store.create();
-    BatchCaptureStore.forgetLive(photoOnly);
+  public void createWritesTheSidecarBeforeThePhotoIsTaken() throws IOException {
+    File f = store.create(Request.SCAN, AUTO);
+    assertEquals(0, f.length());
+    assertTrue(new File(f.getPath() + ".json").isFile());
+  }
+
+  @Test
+  public void failedSidecarWriteThrowsAndLeavesNothing() throws IOException {
+    File dir = new File(tmp.getRoot(), "captures");
+    assertTrue(dir.mkdir());
+    assertTrue(dir.setWritable(false));
+    try {
+      assumeFalse(dir.canWrite()); // root writes anything
+      assertThrows(IOException.class, () -> store.create(Request.SCAN, AUTO));
+      assertEquals(0, dir.list().length);
+    } finally {
+      dir.setWritable(true);
+    }
+  }
+
+  @Test
+  public void emptyPhotosAndLoneSidecarsAreDeleted() throws IOException {
+    File empty = store.create(Request.SCAN, AUTO);
+    BatchCaptureStore.forgetLive(empty);
     File sidecarOnly = leftover(Request.SCAN, "a");
     assertTrue(sidecarOnly.delete());
     assertTrue(store.leftovers().isEmpty());
-    assertEquals(0, photoOnly.getParentFile().list().length);
+    assertEquals(0, empty.getParentFile().list().length);
+  }
+
+  @Test
+  public void photoWithoutSidecarIsSetAside() throws IOException {
+    File f = leftover(Request.SCAN, "a");
+    assertTrue(new File(f.getPath() + ".json").delete());
+    assertTrue(store.leftovers().isEmpty());
+    assertFalse(f.exists());
+    assertTrue(setAside(f).isFile());
+  }
+
+  @Test
+  public void captureKeptForRetryIsLeftOverInTheSameProcess() throws IOException {
+    File f = shot(Request.SUITE, AUTO, "a");
+    store.keepForRetry(f);
+    assertEquals(f, new BatchCaptureStore(f.getParentFile()).leftovers().get(0).photo());
+  }
+
+  @Test
+  public void failedSaveStopsTheReplayAndKeepsEverything() throws IOException {
+    File first = leftover(Request.REFAIS, "b");
+    leftover(Request.SUITE, "c");
+    saveFails = true;
+    BatchCaptureStore.Replay r = replay(List.of(List.of("a")), "a");
+    assertEquals(List.of(List.of("a")), r.documents());
+    assertEquals(0, r.lost());
+    assertEquals(2, r.waiting());
+    assertEquals(List.of("b"), processed);
+    assertEquals(first, store.leftovers().get(0).photo());
+    assertEquals(2, store.leftovers().size());
+  }
+
+  @Test
+  public void failedSaveDeletesNoReplacedPageAndCountsNoLoss() throws IOException {
+    leftover(Request.SUITE, "b");
+    leftover(Request.REFAIS, "b2");
+    int[] saves = {0};
+    BatchCaptureStore.Replay r =
+        store.replay(
+            List.of(),
+            null,
+            (e, fallback) ->
+                new BatchCaptureStore.Result(
+                    e.request() == Request.SUITE ? "b" : "b2", false, fallback),
+            deleted::add,
+            (d, open) -> saves[0]++ == 0);
+    assertEquals(List.of(List.of("b")), r.documents());
+    assertEquals(1, r.waiting());
+    assertTrue(deleted.isEmpty());
+
+    File bad = leftover(Request.SCAN, "bad");
+    saveFails = true;
+    r = replay(List.of(), null);
+    assertEquals(0, r.lost());
+    assertTrue(bad.isFile());
+  }
+
+  @Test
+  public void aspectRatioRoundTripsAndIsAbsentFromOldSidecars() throws IOException {
+    Aspect[] aspects = {new Aspect(false, 0.5), new Aspect(true, null), new Aspect(false, null)};
+    for (Aspect a : aspects) {
+      BatchCaptureStore.forgetLive(shot(Request.SCAN, new CropSpec(CropMode.AUTO, null, a), "a"));
+    }
+    File old = leftover(Request.SCAN, "a");
+    Files.write(
+        new File(old.getPath() + ".json").toPath(),
+        "{\"request\":\"SCAN\",\"mode\":\"AUTO\",\"attempts\":0}"
+            .getBytes(StandardCharsets.UTF_8));
+    List<BatchCaptureStore.Entry> entries = store.leftovers();
+    for (int i = 0; i < aspects.length; i++) {
+      assertEquals(aspects[i], entries.get(i).crop().aspect());
+    }
+    assertNull(entries.get(aspects.length).crop().aspect());
+    assertEquals(Request.SCAN, entries.get(aspects.length).request());
   }
 
   @Test

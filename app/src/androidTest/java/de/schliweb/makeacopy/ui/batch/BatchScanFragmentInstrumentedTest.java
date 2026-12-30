@@ -95,6 +95,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -653,6 +654,153 @@ public class BatchScanFragmentInstrumentedTest {
     assertEquals(formerFiles, framingCaptureFiles());
   }
 
+  // ---- failures that may pass ----
+
+  @Test
+  public void photoOfAPassingFailureIsKeptAndExportedOnceAtTheNextStart() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    File photo = null;
+    byte[] taken = null;
+    try {
+      CountDownLatch release = holdExecutor();
+      try {
+        photo = scanWhileHeld();
+        taken = spoil(photo);
+      } finally {
+        release.countDown();
+      }
+      eventually(
+          () -> assertContains(text(R.id.batch_last), str(R.string.batch_photo_kept)));
+      drainExecutor();
+      assertTrue(photo.exists());
+      assertTrue(journal().isEmpty());
+      closeScreen();
+      assertTrue(inbox().isEmpty());
+    } finally {
+      // Readable again before anything processes it
+      if (taken != null) Files.write(photo.toPath(), taken);
+    }
+
+    launch();
+
+    eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_recovered, 1)));
+    closeScreen();
+    assertOnePdf(1);
+    assertNoCaptureFile();
+  }
+
+  @Test
+  public void retakeAfterAPassingFailureLeavesNoKeptPhoto() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    CountDownLatch release = holdExecutor();
+    try {
+      spoil(scanWhileHeld());
+    } finally {
+      release.countDown();
+    }
+    eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_photo_kept)));
+
+    command(VoiceCommand.REFAIS);
+
+    awaitPages(1);
+    drainExecutor();
+    assertNoCaptureFile();
+    command(VoiceCommand.TERMINE);
+    awaitHome();
+    assertOnePdf(1);
+  }
+
+  /** The screen goes before the shot or after it: in neither case may a taken photo be lost. */
+  @Test
+  public void leavingAtOnceDuringACaptureLosesNoTakenPhoto() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+
+    onScreen(
+        f -> {
+          f.onCommand(VoiceCommand.SCAN);
+          host.getNavController().popBackStack();
+        });
+
+    awaitHome();
+    BatchCaptureStore store = BatchCaptureStore.forFilesDir(context.getFilesDir());
+    // Either nothing is left, or the capture is over and waits for the next start
+    eventually(
+        () ->
+            assertTrue(
+                "capture over", captureFiles().length == 0 || store.leftovers().size() == 1));
+    if (captureFiles().length == 0) {
+      assertTrue(inbox().isEmpty());
+      return;
+    }
+    closeScreen();
+    launch();
+    eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_recovered, 1)));
+    closeScreen();
+    assertOnePdf(1);
+  }
+
+  @Test
+  public void doneWhileStoppedExportsAtOnceAndLeavesOnceResumed() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    command(VoiceCommand.SCAN);
+    awaitPages(1);
+
+    scenario.moveToState(Lifecycle.State.CREATED);
+    command(VoiceCommand.TERMINE);
+
+    drainExecutor();
+    assertOnePdf(1);
+    assertEquals(0, destroyedScreens.get());
+    scenario.moveToState(Lifecycle.State.RESUMED);
+    awaitHome();
+    assertOnePdf(1);
+    assertTrue(journal().isEmpty());
+  }
+
+  /** Keeps the processing thread busy until the latch is released. */
+  private static CountDownLatch holdExecutor() {
+    CountDownLatch release = new CountDownLatch(1);
+    BatchExecutor.get()
+        .execute(
+            () -> {
+              try {
+                release.await(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+    return release;
+  }
+
+  /** Takes a page and returns its photo, waiting in the held queue. */
+  private File scanWhileHeld() {
+    command(VoiceCommand.SCAN);
+    eventually(() -> assertTrue("capture over", isViewEnabled(R.id.batch_button_scan)));
+    File[] files = captureFiles();
+    assertEquals(1, files.length);
+    return files[0];
+  }
+
+  /** Makes the photo unreadable, a failure that may pass. Returns what it held. */
+  private static byte[] spoil(File photo) throws IOException {
+    byte[] content = Files.readAllBytes(photo.toPath());
+    Files.write(photo.toPath(), "not an image".getBytes(StandardCharsets.UTF_8));
+    return content;
+  }
+
+  private File[] captureFiles() {
+    File[] files = new File(batchDir, "captures").listFiles((d, name) -> name.endsWith(".jpg"));
+    return files == null ? new File[0] : files;
+  }
+
   // ---- screen ----
 
   /** A navigation host going from an empty "home" to the batch screen, so that leaving pops. */
@@ -949,9 +1097,8 @@ public class BatchScanFragmentInstrumentedTest {
   private File leftover(byte[] content) throws IOException {
     useFixedFraming(1f);
     BatchCaptureStore store = BatchCaptureStore.forFilesDir(context.getFilesDir());
-    File photo = store.create();
+    File photo = store.create(BatchDocumentStack.Request.SCAN, settings.currentCropSpec());
     Files.write(photo.toPath(), content);
-    store.queued(photo, BatchDocumentStack.Request.SCAN, settings.currentCropSpec());
     CaptureStoreTestAccess.forgetLive(photo);
     return photo;
   }

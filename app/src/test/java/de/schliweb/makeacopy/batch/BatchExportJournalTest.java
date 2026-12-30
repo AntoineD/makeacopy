@@ -63,6 +63,15 @@ public class BatchExportJournalTest {
   }
 
   @Test
+  public void saveTellsWhetherTheContentIsOnDisk() throws IOException {
+    BatchExportJournal ok = new BatchExportJournal(new File(tmp.getRoot(), "ok/pending.json"));
+    assertTrue(ok.save(docs()));
+    assertTrue(ok.save(List.of()));
+    File blocked = tmp.newFile("blocked"); // a file where the directory should be
+    assertFalse(new BatchExportJournal(new File(blocked, "pending.json")).save(docs()));
+  }
+
+  @Test
   public void fileRoundTripAndEmptyRemovesFile() throws IOException {
     File f = new File(tmp.getRoot(), "sub/pending.json");
     BatchExportJournal j = new BatchExportJournal(f);

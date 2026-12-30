@@ -28,6 +28,12 @@
     <string name="batch_capture_busy">Capture impossible pour le moment</string>
     <string name="batch_format_pdf">PDF</string>
     <string name="batch_last_failed_kept">Échec (%1$s) — page précédente conservée</string>
+    <string name="batch_photo_kept">Photo conservée : nouvel essai à la prochaine ouverture du mode série, inutile de rescanner la page</string>
+    <string name="batch_photo_added_later">Photo conservée : elle sera ajoutée à la prochaine ouverture du mode série</string>
+    <string name="batch_page_not_scanned">La page n’a pas été scannée</string>
+    <string name="batch_left_not_scanned">Pages non scannées : %1$d</string>
+    <string name="batch_left_kept">Photos conservées : %1$d</string>
+    <string name="batch_left_to_check">Pages à vérifier : %1$d</string>
     <string name="batch_model_missing">Modèle vocal absent de cette version</string>
     <string name="batch_framing_title">Ajuster le cadrage</string>
     <string name="batch_framing_hint">Déplacez les coins sur les bords de la page, puis validez</string>

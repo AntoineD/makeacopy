@@ -24,8 +24,6 @@ import de.schliweb.makeacopy.data.RegistryCleaner;
 import de.schliweb.makeacopy.data.library.ScansRepository;
 import de.schliweb.makeacopy.jobs.OcrBackgroundJobs;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
-import de.schliweb.makeacopy.ui.crop.CropAspectRatio;
-import de.schliweb.makeacopy.ui.crop.CropPrefsHelper;
 import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.ui.export.BackgroundOcr;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
@@ -201,7 +199,12 @@ public final class BatchScanPipeline {
     NO_DOCUMENT,
     /** FIXED crop mode but no framing was memorized. */
     NO_FRAMING,
-    OTHER
+    OTHER;
+
+    /** The same photo and settings cannot give another answer; anything else may pass. */
+    public boolean isDefinitive() {
+      return this != OTHER;
+    }
   }
 
   /** Processing failure, classified by {@link Reason}. */
@@ -364,7 +367,7 @@ public final class BatchScanPipeline {
         tm.preview = SystemClock.elapsedRealtime() - t;
       }
       t = SystemClock.elapsedRealtime();
-      warped = warp(source, resolved.corners());
+      warped = warp(source, resolved.corners(), crop.aspect());
       tm.warp = SystemClock.elapsedRealtime() - t;
       if (warped == null) throw new PipelineException("warp failed", Reason.OTHER);
       if (warped != source) recycle(source);
@@ -567,14 +570,15 @@ public final class BatchScanPipeline {
   }
 
   /**
-   * Warps the page with the aspect ratio chosen on the crop screen. Mirrors {@code
-   * CropFragment#warp} without its dewarp model; keep in sync.
+   * Warps the page with the aspect ratio chosen on the crop screen when it was captured. Mirrors
+   * {@code CropFragment#warp} without its dewarp model; keep in sync.
    */
-  private Bitmap warp(Bitmap source, Point[] corners) {
-    if (CropPrefsHelper.getLastAspect(app) == CropAspectRatio.ORIGINAL) {
+  private Bitmap warp(Bitmap source, Point[] corners, @Nullable BatchScanSettings.Aspect captured) {
+    BatchScanSettings.Aspect aspect = captured != null ? captured : settings.currentAspect();
+    if (aspect.original()) {
       return ImageOps.applyPerspectiveCorrectionLegacyHeuristic(source, corners);
     }
-    Double ratio = CropPrefsHelper.resolveActiveRatio(app);
+    Double ratio = aspect.ratio();
     return ImageOps.applyPerspectiveCorrection(
         source,
         corners,
@@ -807,8 +811,7 @@ public final class BatchScanPipeline {
   /** Several pages as one JPEG per page: {@code <base>_001.jpg}, {@code <base>_002.jpg}… */
   private void exportNumberedJpegs(List<Page> pages, ExportBuilder export) throws Exception {
     final String base =
-        InboxExporter.chooseSeriesBaseInInbox(
-            app, requireInboxTree(), newBaseName(), pages.size(), ".jpg");
+        InboxExporter.chooseSeriesBaseInInbox(app, requireInboxTree(), newBaseName(), ".jpg");
     final JpegExportOptions options = jpegOptions();
     export.seriesBase = base;
     int idx = 1;

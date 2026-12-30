@@ -86,17 +86,23 @@ public final class BatchExportJournal {
     return ids;
   }
 
-  /** Replaces the content (atomically); an empty list removes the file. Never throws. */
-  public void save(@NonNull List<List<String>> documents) {
+  /**
+   * Replaces the content (atomically); an empty list removes the file. Never throws.
+   *
+   * @return true if the content is on disk
+   */
+  public boolean save(@NonNull List<List<String>> documents) {
     try {
       List<List<String>> clean = sanitize(documents);
       if (clean.isEmpty()) {
         if (file.exists() && !file.delete()) writeAtomically(file, "[]");
-        return;
+        return true;
       }
       writeAtomically(file, serialize(clean));
+      return true;
     } catch (Throwable t) {
       Log.w(TAG, "cannot write journal", t);
+      return false;
     }
   }
 
