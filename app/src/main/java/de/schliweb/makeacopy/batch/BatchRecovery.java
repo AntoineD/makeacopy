@@ -76,19 +76,16 @@ public final class BatchRecovery {
    */
   @NonNull
   public Outcome run(@NonNull Runnable syncJournal) {
-    List<List<String>> pending = ledger.journal().load();
+    List<List<String>> loaded = ledger.journal().load();
     boolean unreadable = ledger.journal().takeUnreadable();
     CompletedScansRegistry registry = CompletedScansRegistry.get(app);
-    int lost = 0;
     // An unreadable registry cannot take new pages: the captures wait for a later start
-    BatchCaptureStore.Replay replay;
-    if (registry.isReadable()) {
-      replay = replayLeftovers(pending);
-      pending = replay.documents();
-      lost = replay.lost();
-    } else {
-      replay = captures.defer(pending, ledger.journal().loadOpenPage());
-    }
+    BatchCaptureStore.Replay replay =
+        registry.isReadable()
+            ? replayLeftovers(loaded)
+            : captures.defer(loaded, ledger.journal().loadOpenPage());
+    List<List<String>> pending = replay.documents();
+    int lost = replay.lost();
     int waiting = replay.waiting();
     // Waiting captures have their own copy now; this session starts without a fallback
     captures.clearCorners();

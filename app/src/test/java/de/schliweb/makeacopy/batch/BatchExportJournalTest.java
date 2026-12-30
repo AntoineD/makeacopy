@@ -9,6 +9,7 @@
  */
 package de.schliweb.makeacopy.batch;
 
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -41,12 +42,12 @@ public class BatchExportJournalTest {
   }
 
   @Test
-  public void corruptedOrMissingContentIsEmpty() {
-    assertTrue(BatchExportJournal.parse(null).isEmpty());
-    assertTrue(BatchExportJournal.parse("").isEmpty());
-    assertTrue(BatchExportJournal.parse("{not json").isEmpty());
-    assertTrue(BatchExportJournal.parse("{\"a\":1}").isEmpty());
-    assertTrue(BatchExportJournal.parse("null").isEmpty());
+  public void corruptedOrMissingContentIsNoJournal() {
+    assertNull(BatchExportJournal.parse(null));
+    assertNull(BatchExportJournal.parse(""));
+    assertNull(BatchExportJournal.parse("{not json"));
+    assertNull(BatchExportJournal.parse("{\"a\":1}"));
+    assertNull(BatchExportJournal.parse("null"));
   }
 
   @Test
@@ -87,7 +88,7 @@ public class BatchExportJournalTest {
   }
 
   @Test
-  public void pageIdsListsThePagesOfAllDocuments() {
+  public void pageIdsListsThePagesOfAllDocuments() throws IOException {
     BatchExportJournal j = new BatchExportJournal(new File(tmp.getRoot(), "pending.json"));
     assertTrue(j.pageIds().isEmpty());
     j.save(docs());
@@ -289,7 +290,7 @@ public class BatchExportJournalTest {
     j.save(List.of(List.of("b")));
     j.save(List.of());
     assertEquals("[[\"a\"", new String(Files.readAllBytes(aside.toPath()), StandardCharsets.UTF_8));
-    assertTrue(j.hasUnreadable());
+    assertThrows(IOException.class, j::pageIds);
 
     damaged(); // a second one does not take its place
     j.load();
@@ -310,7 +311,7 @@ public class BatchExportJournalTest {
     assertEquals(List.of(List.of("old"), List.of("new")), j.load());
     assertFalse(aside.exists());
     assertFalse(j.takeUnreadable());
-    assertFalse(j.hasUnreadable());
+    assertEquals(Set.of("old", "new"), j.pageIds());
     assertEquals(List.of(List.of("old"), List.of("new")), new BatchExportJournal(f).load());
   }
 
@@ -318,8 +319,7 @@ public class BatchExportJournalTest {
   public void pageIdsDoesNotSetAside() throws IOException {
     File f = damaged();
     BatchExportJournal j = new BatchExportJournal(f);
-    assertTrue(j.pageIds().isEmpty());
-    assertTrue(j.hasUnreadable());
+    assertThrows(IOException.class, j::pageIds);
     assertTrue(f.isFile());
   }
 }

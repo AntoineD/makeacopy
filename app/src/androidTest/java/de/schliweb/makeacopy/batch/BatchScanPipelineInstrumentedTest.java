@@ -627,7 +627,11 @@ public class BatchScanPipelineInstrumentedTest {
     // The model runs and finds nothing; a detection that cannot run is another reason
     Detections detections = useAutoPipeline(realRunner());
 
-    assertProcessingFails(uniformCapture(), BatchScanPipeline.Reason.NO_DOCUMENT);
+    try {
+      assertProcessingFails(uniformCapture(), BatchScanPipeline.Reason.NO_DOCUMENT);
+    } catch (AssertionError e) {
+      throw new AssertionError("uniform capture, detected: " + detections, e);
+    }
 
     assertTrue(detections.sources.isEmpty());
   }
@@ -659,21 +663,6 @@ public class BatchScanPipelineInstrumentedTest {
     }
     assertNotNull(registry.findById(blank.scanId()));
     assertTrue(detections.toString(), blank.cropGuessed());
-  }
-
-  @Test
-  public void autoModeFailsOnAUniformFirstPage() throws Exception {
-    Detections detections = useAutoPipeline(realRunner());
-    File capture = uniformCapture();
-
-    try {
-      process(capture);
-      throw new AssertionError("a document was found on a uniform image: " + detections);
-    } catch (BatchScanPipeline.PipelineException e) {
-      assertEquals(detections.toString(), BatchScanPipeline.Reason.NO_DOCUMENT, e.reason);
-    }
-    assertTrue("capture left to the caller", capture.exists());
-    assertEquals("registry unchanged", env.formerScanIds(), env.scanIds());
   }
 
   // ---- helpers ----

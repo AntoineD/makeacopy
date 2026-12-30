@@ -460,8 +460,6 @@ public class CacheCleanupService extends Service {
     try {
       String policy = preferences.getString("completed_scans_cleanup_policy", "NONE");
       if ("NONE".equals(policy)) return 0;
-      // Pages of an unreadable batch journal cannot be told apart: delete none
-      if (!BatchSessionPages.isProtectionComplete(getFilesDir())) return 0;
 
       CompletedScansRegistry registry = CompletedScansRegistry.get(this);
       long now = System.currentTimeMillis();
@@ -472,7 +470,8 @@ public class CacheCleanupService extends Service {
       // remove them. Load the reference set once per run.
       java.util.Set<String> referencedPageIds =
           de.schliweb.makeacopy.data.DocumentSessionRepository.get(this).getAllReferencedPageIds();
-      // The same for the pages of the voice batch mode: not exported yet, or of a running session
+      // The same for the pages of the voice batch mode: not exported yet, or of a running session.
+      // Throws for an unreadable batch journal: delete none then
       referencedPageIds.addAll(BatchSessionPages.protectedIds(getFilesDir()));
 
       if ("MAX_AGE".equals(policy) || "COMBINED".equals(policy)) {

@@ -126,24 +126,21 @@ public final class BatchExportJournal {
   /**
    * Ids of all pages in the files. Automatic cleanup must keep these pages: their documents are not
    * exported yet. May be called from any thread, on an instance of its own; changes nothing.
+   *
+   * @throws IOException if a file cannot be read or is damaged: its pages are unknown
    */
   @NonNull
-  public Set<String> pageIds() {
+  public Set<String> pageIds() throws IOException {
     Set<String> ids = new HashSet<>();
     List<File> files = asideFiles();
     files.add(file);
     for (File f : files) {
-      List<List<String>> documents = f.isFile() ? read(f) : null;
-      if (documents != null) documents.forEach(ids::addAll);
+      if (!f.isFile()) continue;
+      List<List<String>> documents = read(f);
+      if (documents == null) throw new IOException("unreadable journal: " + f.getName());
+      documents.forEach(ids::addAll);
     }
     return ids;
-  }
-
-  /** True if a journal file cannot be read: {@link #pageIds} may then miss pages. */
-  public boolean hasUnreadable() {
-    List<File> files = asideFiles();
-    files.add(file);
-    return files.stream().anyMatch(f -> f.isFile() && read(f) == null);
   }
 
   private List<File> asideFiles() {
@@ -167,7 +164,7 @@ public final class BatchExportJournal {
   @Nullable
   private static List<List<String>> read(File file) {
     try {
-      return parseOrNull(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+      return parse(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
     } catch (IOException e) {
       Log.w(TAG, "cannot read journal", e);
       return null;
@@ -268,16 +265,9 @@ public final class BatchExportJournal {
     return GSON.toJson(sanitize(documents), TYPE.getType());
   }
 
-  /** The documents of a JSON text; empty for {@code null}, blank or corrupted text. */
-  @NonNull
-  static List<List<String>> parse(@Nullable String json) {
-    List<List<String>> parsed = parseOrNull(json);
-    return parsed == null ? new ArrayList<>() : parsed;
-  }
-
-  /** As {@link #parse}, but {@code null} when the text is not a journal. */
+  /** The documents of a JSON text, or {@code null} if it is missing or not a journal. */
   @Nullable
-  private static List<List<String>> parseOrNull(@Nullable String json) {
+  static List<List<String>> parse(@Nullable String json) {
     if (json == null || json.isBlank()) return null;
     try {
       List<List<String>> parsed = GSON.fromJson(json, TYPE.getType());

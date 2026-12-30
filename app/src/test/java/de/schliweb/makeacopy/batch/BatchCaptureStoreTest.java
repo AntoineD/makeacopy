@@ -62,7 +62,7 @@ public class BatchCaptureStoreTest {
   /** A capture queued by a process that died. */
   private File leftover(Request request, String pageId) throws IOException {
     File f = shot(request, AUTO, pageId);
-    store.keepForRetry(f);
+    store.simulateProcessDeath(f);
     return f;
   }
 
@@ -169,8 +169,8 @@ public class BatchCaptureStoreTest {
     double[][] corners = {{0.1, 0.2}, {0.9, 0.2}, {0.9, 0.8}, {0.1, 0.8}};
     File first = shot(Request.SUITE, new CropSpec(CropMode.FIXED, corners), "a");
     File second = shot(Request.REFAIS, AUTO, "b");
-    store.keepForRetry(second);
-    store.keepForRetry(first);
+    store.simulateProcessDeath(second);
+    store.simulateProcessDeath(first);
 
     List<BatchCaptureStore.Entry> entries = store.leftovers();
 
@@ -209,7 +209,7 @@ public class BatchCaptureStoreTest {
   @Test
   public void emptyPhotosAndLoneSidecarsAreDeleted() throws IOException {
     File empty = store.create(Request.SCAN, AUTO);
-    store.keepForRetry(empty);
+    store.simulateProcessDeath(empty);
     File sidecarOnly = leftover(Request.SCAN, "a");
     assertTrue(sidecarOnly.delete());
     assertTrue(store.leftovers().isEmpty());
@@ -228,7 +228,7 @@ public class BatchCaptureStoreTest {
   @Test
   public void captureKeptForRetryIsLeftOverInTheSameProcess() throws IOException {
     File f = shot(Request.SUITE, AUTO, "a");
-    store.keepForRetry(f);
+    store.simulateProcessDeath(f);
     assertEquals(f, new BatchCaptureStore(f.getParentFile()).leftovers().get(0).photo());
   }
 
@@ -268,7 +268,7 @@ public class BatchCaptureStoreTest {
   public void aspectRatioRoundTripsAndIsAbsentFromOldSidecars() throws IOException {
     Aspect[] aspects = {new Aspect(false, 0.5), new Aspect(true, null), new Aspect(false, null)};
     for (Aspect a : aspects) {
-      store.keepForRetry(shot(Request.SCAN, new CropSpec(CropMode.AUTO, null, a), "a"));
+      store.simulateProcessDeath(shot(Request.SCAN, new CropSpec(CropMode.AUTO, null, a), "a"));
     }
     File old = leftover(Request.SCAN, "a");
     Files.write(

@@ -19,6 +19,7 @@ import de.schliweb.makeacopy.BuildConfig;
 import de.schliweb.makeacopy.ml.corners.CornerDetectorFactory;
 import de.schliweb.makeacopy.ml.corners.DetectionResult;
 import de.schliweb.makeacopy.ml.corners.EdgeSnapCornerRefiner;
+import de.schliweb.makeacopy.ml.corners.LiveDetections;
 import de.schliweb.makeacopy.ml.docquad.DocQuadRunner;
 import de.schliweb.makeacopy.ui.crop.TrapezoidSelectionView;
 import de.schliweb.makeacopy.utils.geom.Point;
@@ -34,14 +35,6 @@ import de.schliweb.makeacopy.utils.image.ImageOps;
 public final class BatchCornerDetector {
 
   private static final String TAG = "BatchCornerDetector";
-
-  /**
-   * Below this DocQuad confidence a detection counts as "no document". On an image without a page
-   * the model still returns a quad, at a confidence of about 0; the crop screen shows it for
-   * correction, batch mode would crop with it unseen. Same value as the live outline ({@code
-   * ThrottledDocQuadLiveDetector.MIN_LIVE_CONFIDENCE}); keep in sync.
-   */
-  static final double MIN_CONFIDENCE = 0.1;
 
   /** The detection could not run, which says nothing about the picture. */
   public static final class DetectionFailedException extends Exception {
@@ -64,9 +57,14 @@ public final class BatchCornerDetector {
     this.docQuadRunner = docQuadRunner;
   }
 
-  /** True if the detection's confidence is known and below {@link #MIN_CONFIDENCE}. */
+  /**
+   * True if the detection's confidence is known and below {@link LiveDetections#MIN_CONFIDENCE}: it
+   * counts as "no document". On an image without a page the model still returns a quad, at a
+   * confidence of about 0; the crop screen shows it for correction, batch mode would crop with it
+   * unseen.
+   */
   static boolean isUnsure(@NonNull DetectionResult r) {
-    return r.confidence != null && r.confidence < MIN_CONFIDENCE;
+    return r.confidence != null && r.confidence < LiveDetections.MIN_CONFIDENCE;
   }
 
   /** {@code bmp} scaled down by {@code scale}; {@code bmp} itself when {@code scale} is 1. */

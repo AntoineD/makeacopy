@@ -12,9 +12,11 @@ package de.schliweb.makeacopy.batch;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import de.schliweb.makeacopy.utils.infra.LogSafe;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -194,15 +196,18 @@ public final class BatchCaptureStore {
   }
 
   /**
-   * Gives up a capture of this process without deleting it: the next start of the batch screen
-   * processes it like a leftover. Only for a capture whose photo is completely written.
+   * For the tests only: what a process death does to a completely written capture. It is no longer
+   * live, so it is a leftover.
    */
-  public void keepForRetry(@NonNull File photo) {
+  @VisibleForTesting
+  public void simulateProcessDeath(@NonNull File photo) {
     LIVE.remove(photo.getAbsolutePath());
   }
 
   /**
-   * {@link #keepForRetry} with the place of the page, written before the capture stops being live.
+   * Gives up a capture of this process without deleting it: the next start of the batch screen
+   * processes it like a leftover. The place of the page is written before the capture stops being
+   * live. Only for a capture whose photo is completely written.
    *
    * @param follows id of the page it comes after, {@code null}: it starts a document
    */
@@ -210,7 +215,7 @@ public final class BatchCaptureStore {
     Entry e = read(photo);
     // An unreadable sidecar is left as it is, for the recovery to set aside
     if (e.attempts() < MAX_ATTEMPTS) write(e.withPlace(e.request(), follows, null));
-    keepForRetry(photo);
+    LIVE.remove(photo.getAbsolutePath());
   }
 
   /**
@@ -334,7 +339,10 @@ public final class BatchCaptureStore {
         if (place.after() == null) markBefore(e, id, unfinished);
       }
       // Without the journal the page would be unknown once its photo is gone
-      if (!save.test(next, open)) return stop(result, lost, unfinished, corners);
+      if (!save.test(next, open)) {
+        keepFallback(unfinished.values(), corners);
+        break;
+      }
       result = next;
       unfinished.remove(own);
       if (id == null) {
@@ -361,16 +369,6 @@ public final class BatchCaptureStore {
       done(e.photo());
     }
     return new Replay(result, lost, unfinished.size(), held(result, unfinished));
-  }
-
-  /** Ends a replay early: what is unfinished stays for a later start. */
-  private Replay stop(
-      List<List<String>> documents,
-      int lost,
-      Map<String, Entry> unfinished,
-      @Nullable double[][] corners) {
-    keepFallback(unfinished.values(), corners);
-    return new Replay(documents, lost, unfinished.size(), held(documents, unfinished));
   }
 
   /**
@@ -576,12 +574,12 @@ public final class BatchCaptureStore {
     // way round, the photo would lose what is needed to process it.
     if ((!aside.isDirectory() && !aside.mkdirs())
         || !photo.renameTo(new File(aside, photo.getName()))) {
-      Log.w(TAG, "cannot set aside " + photo);
+      Log.w(TAG, "cannot set aside " + LogSafe.file(photo));
       return;
     }
     File sidecar = sidecar(photo);
     if (sidecar.isFile() && !sidecar.renameTo(new File(aside, sidecar.getName()))) {
-      Log.w(TAG, "cannot set aside " + sidecar);
+      Log.w(TAG, "cannot set aside " + LogSafe.file(sidecar));
     }
   }
 
@@ -721,6 +719,6 @@ public final class BatchCaptureStore {
   }
 
   private static void delete(File file) {
-    if (file.exists() && !file.delete()) Log.w(TAG, "cannot delete " + file);
+    if (file.exists() && !file.delete()) Log.w(TAG, "cannot delete " + LogSafe.file(file));
   }
 }

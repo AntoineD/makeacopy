@@ -33,8 +33,10 @@ public final class BatchSessionLedger {
   private final List<File> unjournaled = new ArrayList<>();
   // Photos kept for the next start that a following "refais" would make redundant
   private final List<File> keptForRetry = new ArrayList<>();
-  // Page id of the photo kept by the attempt just before this one, or null
+  // Page id of the photo kept by the latest attempt, until the next one starts; or null
   private String lastKept;
+  // Page id of the photo kept by the attempt just before this one, unless "scan"; or null
+  private String previousKept;
   // The pipeline's fallback corners as last written to the store
   private double[][] savedCorners;
   // Identifies this session in BatchSessionPages
@@ -50,8 +52,10 @@ public final class BatchSessionLedger {
     return journal;
   }
 
-  /** A page request is carried out, or failed. */
+  /** A page request is carried out, or failed: to call once at the start of every attempt. */
   public void requestStarted(@NonNull BatchDocumentStack.Request request) {
+    previousKept = request == BatchDocumentStack.Request.SCAN ? null : lastKept;
+    lastKept = null;
     if (request != BatchDocumentStack.Request.REFAIS) keptForRetry.clear(); // another page is meant
   }
 
@@ -64,14 +68,8 @@ public final class BatchSessionLedger {
     lastKept = null;
   }
 
-  /** A request that took no photo, and so is what the next one comes after. */
-  public void noPageTaken() {
-    lastKept = null;
-  }
-
   /** The page of this photo is saved: the photo goes once {@link #sync} has written the journal. */
   public void pageSaved(@NonNull File photo) {
-    lastKept = null;
     unjournaled.add(photo);
   }
 
@@ -89,19 +87,13 @@ public final class BatchSessionLedger {
    *     have replaced), {@code null} if it was to start one
    * @return true if the photo was kept
    */
-  public boolean pageFailed(
-      @NonNull File photo,
-      boolean definitive,
-      @NonNull BatchDocumentStack.Request request,
-      @Nullable String meantAfter) {
+  public boolean pageFailed(@NonNull File photo, boolean definitive, @Nullable String meantAfter) {
     if (definitive) {
-      lastKept = null;
       captures.done(photo);
       return false;
     }
     // The page before it may be a kept photo itself, which the documents do not show
-    boolean followsKept = lastKept != null && request != BatchDocumentStack.Request.SCAN;
-    captures.keep(photo, followsKept ? lastKept : meantAfter);
+    captures.keep(photo, previousKept != null ? previousKept : meantAfter);
     lastKept = BatchCaptureStore.pageId(photo);
     keptForRetry.add(photo);
     return true;

@@ -11,6 +11,7 @@ package de.schliweb.makeacopy.batch;
 
 import androidx.annotation.NonNull;
 import java.io.File;
+import java.io.IOException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,17 +41,14 @@ public final class BatchSessionPages {
   /**
    * Every page automatic cleanup must keep for the batch mode: those of the documents not exported
    * yet (the journal) and those of the running sessions.
+   *
+   * @throws IOException if the journal cannot be read: nothing may be deleted then
    */
   @NonNull
-  public static Set<String> protectedIds(@NonNull File filesDir) {
+  public static Set<String> protectedIds(@NonNull File filesDir) throws IOException {
     Set<String> ids = BatchExportJournal.forFilesDir(filesDir).pageIds();
     ids.addAll(all());
     return ids;
-  }
-
-  /** False if a journal cannot be read: pages may then be unprotected. */
-  public static boolean isProtectionComplete(@NonNull File filesDir) {
-    return !BatchExportJournal.forFilesDir(filesDir).hasUnreadable();
   }
 
   /** The protected pages of all sessions (a copy). */

@@ -88,6 +88,7 @@ import de.schliweb.makeacopy.ui.camera.SavedTorch;
 import de.schliweb.makeacopy.ui.camera.ScanUseCases;
 import de.schliweb.makeacopy.ui.export.ExportPrefsHelper;
 import de.schliweb.makeacopy.utils.geom.Point;
+import de.schliweb.makeacopy.utils.ui.DialogUtils;
 import de.schliweb.makeacopy.utils.ui.HapticsUtils;
 import de.schliweb.makeacopy.utils.ui.ScreenProtection;
 import de.schliweb.makeacopy.utils.ui.UIUtils;
@@ -711,7 +712,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             capturing = false;
             syncLiveAnalysis();
             final boolean exitRequested = sm.onCaptureFinished();
-            if (!isViewAlive() || !isExecutorAlive()) {
+            if (!isViewAlive() || destroyed) {
               onGone.accept(file);
               return;
             }
@@ -783,11 +784,6 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     return isAdded() && getView() != null && statusView != null;
   }
 
-  /** True while work may still be submitted (fragment not destroyed). */
-  private boolean isExecutorAlive() {
-    return !destroyed;
-  }
-
   /** Deletes a capture that will not be processed (any more). */
   private void discard(File file) {
     captures.done(file);
@@ -798,11 +794,10 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
    * kind, so that "annule" and "suite" treat it as such. The stack is owned by the executor thread.
    */
   private void recordFailedAttempt(Request request) {
-    if (!isExecutorAlive()) return;
+    if (destroyed) return;
     executor.execute(
         () -> {
           ledger.requestStarted(request);
-          ledger.noPageTaken();
           docs.fail(docs.plan(request));
           syncJournal(); // a failed "scan" ends the open document
         });
@@ -1002,7 +997,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
     if (!isAdded()) return;
     if (isStateSaved()) {
       // popBackStack would be ignored: leave once resumed. The document does not wait for that
-      if (!exitDeferred && isExecutorAlive()) executor.execute(this::closeAndExportOpenDocument);
+      if (!exitDeferred && !destroyed) executor.execute(this::closeAndExportOpenDocument);
       exitDeferred = true;
       return;
     }
@@ -1079,16 +1074,13 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             // The pipeline has already logged its own failures
             if (t instanceof BatchScanPipeline.PipelineException e) why = e.reason;
             else Log.w(TAG, "Processing failed", t);
-            // Where a kept photo belongs: asked before the failure is recorded
-            BatchScanPipeline.Page before = kind == Kind.NEW ? null : docs.appendTargetLastPage();
             docs.fail(kind);
+            // Where a kept photo belongs; null after a failed "scan"
+            String meantAfter = openPageId();
             syncJournal();
             ledger.saveCorners(pipeline.lastCorners());
             // A failure that may pass keeps the photo; after a commit it is handled above
-            boolean kept =
-                !committed
-                    && ledger.pageFailed(
-                        file, why.isDefinitive(), request, before == null ? null : before.scanId());
+            boolean kept = !committed && ledger.pageFailed(file, why.isDefinitive(), meantAfter);
             problem =
                 kept ? BatchExitReport.Problem.PHOTO_KEPT : BatchExitReport.Problem.NOT_SCANNED;
             String reason =
@@ -1199,13 +1191,19 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         docs.unexportedDocuments()) {
       unexported.add(scanIds(d));
     }
-    BatchScanPipeline.Page open = docs.appendTargetLastPage();
     List<String> session = new ArrayList<>();
     for (BatchDocumentStack.Document<BatchScanPipeline.Page, BatchScanPipeline.ExportHandle> d :
         docs.documents()) {
       session.addAll(scanIds(d));
     }
-    ledger.sync(unexported, open == null ? null : open.scanId(), session);
+    ledger.sync(unexported, openPageId(), session);
+  }
+
+  /** Last page of the document "suite" would append to, or {@code null} (executor thread). */
+  @Nullable
+  private String openPageId() {
+    BatchScanPipeline.Page open = docs.appendTargetLastPage();
+    return open == null ? null : open.scanId();
   }
 
   private static List<String> scanIds(
@@ -1221,28 +1219,23 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
         new BatchRecovery(
                 appCtx, docQuadRunner, scansRepository, settings, captures, ledger, pipeline)
             .run(this::syncJournal);
-    final int failed = r.failed();
-    final int missing = r.missing();
-    final int waiting = r.waiting();
-    if (r.recovered() == 0 && failed == 0 && missing == 0 && waiting == 0 && !r.unreadable()) {
-      return;
-    }
     List<String> lines = new ArrayList<>();
     if (r.unreadable()) lines.add(appCtx.getString(R.string.batch_recovery_unreadable));
     if (r.recovered() > 0) {
       lines.add(appCtx.getString(R.string.batch_recovered, r.recovered()));
     }
-    if (failed > 0) {
-      lines.add(appCtx.getString(R.string.batch_recovery_failed, failed));
+    if (r.failed() > 0) {
+      lines.add(appCtx.getString(R.string.batch_recovery_failed, r.failed()));
     }
-    if (missing > 0) {
-      lines.add(appCtx.getString(R.string.batch_recovery_pages_missing, missing));
+    if (r.missing() > 0) {
+      lines.add(appCtx.getString(R.string.batch_recovery_pages_missing, r.missing()));
     }
-    if (waiting > 0) {
-      lines.add(appCtx.getString(R.string.batch_recovery_captures_waiting, waiting));
+    if (r.waiting() > 0) {
+      lines.add(appCtx.getString(R.string.batch_recovery_captures_waiting, r.waiting()));
     }
+    if (lines.isEmpty()) return;
     Log.i(TAG, "recovery: " + String.join("\n", lines));
-    boolean error = failed > 0 || missing > 0 || waiting > 0 || r.unreadable();
+    boolean error = r.failed() > 0 || r.missing() > 0 || r.waiting() > 0 || r.unreadable();
     postState(String.join("\n", lines), false, error, null);
   }
 
@@ -1421,6 +1414,7 @@ public class BatchScanFragment extends Fragment implements VoiceCommandListener.
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener(d -> settingsDialog = null)
             .show();
+    DialogUtils.improveAlertDialogButtonContrastForNight(settingsDialog, requireContext());
   }
 
   /**

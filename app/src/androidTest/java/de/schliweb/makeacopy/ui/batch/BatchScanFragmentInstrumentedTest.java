@@ -450,47 +450,18 @@ public class BatchScanFragmentInstrumentedTest {
   }
 
   @Test
-  public void memorizedFramingComesBackToTheBatchScreen() {
+  public void memorizedFramingComesBackToTheBatchScreenAlsoWhenZoomed() {
     launch(); // automatic detection, no framing yet
     awaitCamera();
 
-    press(R.id.batch_button_settings);
-    onView(withId(R.id.batch_btn_memorize)).inRoot(isDialog()).perform(scrollTo(), click());
+    Point[] unzoomed = memorizeQuad(false);
 
     eventually(
-        () -> {
-          Fragment f = current();
-          assertTrue(f instanceof FramingEditorFragment && f.isResumed());
-          assertTrue(onMain(() -> f.requireView().findViewById(R.id.framing_validate).isEnabled()));
-        });
-    // What is detected on an unknown picture may be refused: validate the default quad instead
-    Fragment editor = current();
-    onMain(
-        () -> {
-          View root = editor.requireView();
-          ImageView image = root.findViewById(R.id.framing_image);
-          TrapezoidSelectionView selection = root.findViewById(R.id.framing_selection);
-          selection.setImageBitmapWithCorners(
-              ((BitmapDrawable) image.getDrawable()).getBitmap(), null);
-          return root.findViewById(R.id.framing_validate).performClick();
-        });
-
-    eventually(
-        () -> {
-          assertTrue(current() instanceof BatchScanFragment);
-          assertContains(text(R.id.batch_last), str(R.string.batch_framing_saved));
-        });
+        () -> assertContains(text(R.id.batch_last), str(R.string.batch_framing_saved)));
     assertNotNull(settings.getFixedCorners());
     assertEquals(BatchScanSettings.CropMode.FIXED, settings.getCropMode());
     assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
-  }
 
-  @Test
-  public void zoomedFramingEditorMovesThePhotoAndStoresTheSameCorners() {
-    launch();
-    awaitCamera();
-
-    Point[] unzoomed = memorizeQuad(false);
     Point[] zoomed = memorizeQuad(true);
 
     for (int i = 0; i < 4; i++) {
@@ -509,6 +480,7 @@ public class BatchScanFragmentInstrumentedTest {
           assertTrue(f instanceof FramingEditorFragment && f.isResumed());
           assertTrue(onMain(() -> f.requireView().findViewById(R.id.framing_validate).isEnabled()));
         });
+    // What is detected on an unknown picture may be refused: validate the default quad instead
     Fragment editor = current();
     onMain(
         () -> {
@@ -1150,7 +1122,7 @@ public class BatchScanFragmentInstrumentedTest {
     BatchCaptureStore store = BatchCaptureStore.forFilesDir(context.getFilesDir());
     File photo = store.create(BatchDocumentStack.Request.SCAN, settings.currentCropSpec());
     Files.write(photo.toPath(), content);
-    store.keepForRetry(photo); // no longer live, as after a process death
+    store.simulateProcessDeath(photo);
     return photo;
   }
 
