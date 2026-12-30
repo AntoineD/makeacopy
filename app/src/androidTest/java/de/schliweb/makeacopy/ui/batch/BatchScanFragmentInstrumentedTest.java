@@ -19,6 +19,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.not;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -45,6 +46,7 @@ import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.view.View;
+import android.view.inspector.WindowInspector;
 import android.widget.ImageView;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
@@ -89,6 +91,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -134,6 +137,9 @@ public class BatchScanFragmentInstrumentedTest {
   private ScansRepository repository;
   private boolean keepVoice;
   private final AtomicInteger destroyedScreens = new AtomicInteger();
+  private final AtomicInteger openedEditors = new AtomicInteger();
+  // Run once, in the main thread message of the first onResume: before the camera can be bound
+  private Consumer<BatchScanFragment> onFirstResume;
 
   @Before
   public void setUp() throws Exception {
@@ -498,6 +504,155 @@ public class BatchScanFragmentInstrumentedTest {
     assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
   }
 
+  // ---- failures ----
+
+  @Test
+  public void photoThatCannotBeCreatedIsReportedAndTheNextOneIsTaken() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    drainExecutor(); // the recovery is done with the directory
+    File captures = blockCaptures();
+
+    command(VoiceCommand.SCAN);
+
+    assertEquals(
+        str(R.string.batch_last_failed, "cannot create " + captures), text(R.id.batch_last));
+    assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
+    assertTrue(isViewEnabled(R.id.batch_button_scan));
+    assertTrue(isViewEnabled(R.id.batch_button_next_page));
+    drainExecutor();
+    assertTrue(inbox().isEmpty());
+    assertTrue(journal().isEmpty());
+
+    assertTrue(captures.delete());
+    command(VoiceCommand.SCAN);
+
+    awaitPages(1);
+    assertContains(text(R.id.batch_last), str(R.string.batch_page_saved, 1));
+  }
+
+  @Test
+  public void retakeThatCannotBeCreatedKeepsThePage() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    command(VoiceCommand.SCAN);
+    awaitPages(1);
+    drainExecutor();
+    String page = journal().get(0).get(0);
+    File captures = blockCaptures();
+
+    command(VoiceCommand.REFAIS);
+
+    assertEquals(
+        str(R.string.batch_last_failed_kept, "cannot create " + captures), text(R.id.batch_last));
+    assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 1));
+    assertTrue(isViewEnabled(R.id.batch_button_scan));
+    drainExecutor();
+    assertEquals(List.of(List.of(page)), journal());
+    assertNotNull(CompletedScansRegistry.get(context).findById(page));
+  }
+
+  @Test
+  public void documentWhoseExportFailedIsExportedWhenLeaving() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    command(VoiceCommand.SCAN);
+    awaitPages(1);
+    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "1");
+
+    command(VoiceCommand.SCAN);
+
+    awaitPages(2);
+    // Without the reason
+    assertContains(text(R.id.batch_last), str(R.string.batch_export_failed, ""));
+    assertContains(text(R.id.batch_last), str(R.string.batch_page_saved, 1));
+    assertTrue(inbox().isEmpty());
+    assertEquals(2, journal().size());
+
+    control(FakeInboxDocumentsProvider.FAIL_CREATE_FROM, "0");
+    command(VoiceCommand.TERMINE);
+
+    awaitHome();
+    assertPdfs(1, 1);
+    assertTrue(journal().isEmpty());
+  }
+
+  @Test
+  public void undoAfterFailureDeletesOnlyWhenRepeated() throws Exception {
+    useFixedFraming(1f);
+    launch();
+    awaitCamera();
+    command(VoiceCommand.SCAN);
+    awaitPages(1);
+    String page = journal().get(0).get(0);
+    ExportPrefsHelper.clearInbox(context);
+    command(VoiceCommand.SCAN); // refused: a failed attempt, without the camera
+
+    command(VoiceCommand.ANNULE);
+
+    eventually(
+        () -> assertContains(text(R.id.batch_last), str(R.string.batch_undo_after_failure)));
+    assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 1));
+    assertNotNull(CompletedScansRegistry.get(context).findById(page));
+
+    command(VoiceCommand.ANNULE);
+
+    eventually(() -> assertContains(text(R.id.batch_last), str(R.string.batch_last_undone)));
+    assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
+    assertNull(CompletedScansRegistry.get(context).findById(page));
+    assertTrue(journal().isEmpty());
+  }
+
+  @Test
+  public void framingCaptureWithoutCameraStoresNothing() {
+    Set<String> formerFiles = framingCaptureFiles();
+    AtomicReference<Boolean> cameraReady = new AtomicReference<>();
+    AtomicReference<Boolean> pressed = new AtomicReference<>();
+    onFirstResume =
+        f -> {
+          cameraReady.set(f.isCameraReadyForTest());
+          view(f, R.id.batch_button_settings).performClick();
+          pressed.set(dialogView(R.id.batch_btn_memorize).performClick());
+          dialogView(android.R.id.button1).performClick();
+        };
+
+    launch();
+
+    assertEquals("camera ready too early", Boolean.FALSE, cameraReady.get());
+    assertEquals(Boolean.TRUE, pressed.get());
+    awaitCamera(); // whatever the failure left queued has run by then
+    assertTrue(current() instanceof BatchScanFragment);
+    assertNull(settings.getFixedCorners());
+    assertContains(text(R.id.batch_pages), str(R.string.batch_pages, 0));
+    assertTrue(isViewEnabled(R.id.batch_button_scan));
+    assertEquals(0, openedEditors.get());
+    assertNoCaptureFile();
+    assertEquals(formerFiles, framingCaptureFiles());
+  }
+
+  @Test
+  public void doneDuringTheFramingCaptureLeavesWithoutEditor() throws Exception {
+    Set<String> formerFiles = framingCaptureFiles();
+    launch();
+    awaitCamera();
+
+    onScreen(
+        f -> {
+          view(f, R.id.batch_button_settings).performClick();
+          dialogView(R.id.batch_btn_memorize).performClick();
+          f.onCommand(VoiceCommand.TERMINE);
+        });
+
+    awaitHome();
+    assertEquals(0, openedEditors.get());
+    assertNull(settings.getFixedCorners());
+    assertTrue(inbox().isEmpty());
+    assertEquals(formerFiles, framingCaptureFiles());
+  }
+
   // ---- screen ----
 
   /** A navigation host going from an empty "home" to the batch screen, so that leaving pops. */
@@ -551,7 +706,17 @@ public class BatchScanFragmentInstrumentedTest {
       @Override
       public void onFragmentResumed(@NonNull FragmentManager fm, @NonNull Fragment f) {
         // In the same main thread message as onResume: the microphone is never opened
-        if (!keepVoice && f instanceof BatchScanFragment batch) batch.stopVoiceForTest();
+        if (!(f instanceof BatchScanFragment batch)) return;
+        if (!keepVoice) batch.stopVoiceForTest();
+        Consumer<BatchScanFragment> once = onFirstResume;
+        onFirstResume = null;
+        if (once != null) once.accept(batch);
+      }
+
+      @Override
+      public void onFragmentAttached(
+          @NonNull FragmentManager fm, @NonNull Fragment f, @NonNull Context c) {
+        if (f instanceof FramingEditorFragment) openedEditors.incrementAndGet();
       }
 
       @Override
@@ -630,6 +795,15 @@ public class BatchScanFragmentInstrumentedTest {
 
   private static View view(Fragment f, int id) {
     return f.requireView().findViewById(id);
+  }
+
+  /** A view of the open dialog, which is in a window of its own. Main thread. */
+  private static View dialogView(int id) {
+    for (View root : WindowInspector.getGlobalWindowViews()) {
+      View found = root.findViewById(id);
+      if (found != null) return found;
+    }
+    throw new AssertionError("no dialog view " + id);
   }
 
   private void command(VoiceCommand command) {
@@ -745,6 +919,24 @@ public class BatchScanFragmentInstrumentedTest {
     assertEquals("captures", 0, names == null ? 0 : names.length);
   }
 
+  /** Puts a file where the captures' directory goes, so that no capture can be created. */
+  private File blockCaptures() throws IOException {
+    File captures = new File(batchDir, "captures");
+    delete(captures);
+    assertTrue(batchDir.isDirectory() || batchDir.mkdirs());
+    assertTrue(captures.createNewFile());
+    return captures;
+  }
+
+  /** The reference captures of the framing editor still in the cache. */
+  private Set<String> framingCaptureFiles() {
+    String[] names =
+        context
+            .getCacheDir()
+            .list((d, name) -> name.startsWith("batch_") && name.endsWith(".jpg"));
+    return names == null ? new HashSet<>() : new HashSet<>(Arrays.asList(names));
+  }
+
   private void useFixedFraming(float zoom) {
     Point[] corners = {
       new Point(100, 100), new Point(900, 100), new Point(900, 900), new Point(100, 900)
@@ -813,12 +1005,24 @@ public class BatchScanFragmentInstrumentedTest {
 
   /** The inbox holds exactly one PDF, of the given number of pages. */
   private void assertOnePdf(int pages) throws IOException {
+    assertPdfs(pages);
+  }
+
+  /** The inbox holds exactly these PDFs, given by their numbers of pages in any order. */
+  private void assertPdfs(int... pages) throws IOException {
     List<Uri> files = inbox();
-    assertEquals("inbox " + files, 1, files.size());
-    try (ParcelFileDescriptor fd =
-            context.getContentResolver().openFileDescriptor(files.get(0), "r");
-        PdfRenderer renderer = new PdfRenderer(fd)) {
-      assertEquals("PDF pages", pages, renderer.getPageCount());
+    assertEquals("inbox " + files, pages.length, files.size());
+    int[] found = new int[files.size()];
+    for (int i = 0; i < found.length; i++) {
+      try (ParcelFileDescriptor fd =
+              context.getContentResolver().openFileDescriptor(files.get(i), "r");
+          PdfRenderer renderer = new PdfRenderer(fd)) {
+        found[i] = renderer.getPageCount();
+      }
     }
+    int[] expected = pages.clone();
+    Arrays.sort(expected);
+    Arrays.sort(found);
+    assertArrayEquals("PDF pages", expected, found);
   }
 }
